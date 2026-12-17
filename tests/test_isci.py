@@ -187,7 +187,7 @@ else:
                     self.path.write_bytes(b"{")
                     self.assertEqual((await isci.request(call))["status"], "invalid")
                     self.assertEqual(service.call_count, 7)
-                    self.assertEqual(service.call_args.args[1], "kovan")
+                    self.assertEqual(service.call_args.args[1], "kovand")
                 finally:
                     task.cancel()
                     with suppress(asyncio.CancelledError):

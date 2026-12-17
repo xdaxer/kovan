@@ -14,6 +14,9 @@ Raw = bytes
 Id = str
 Ms = int
 
+# Hizmet hesabı adı. Eski git kovanının "kovan" hesabıyla çakışmasın diye "kovand".
+SERVICE_USER = "kovand"
+
 BUSY = "busy"
 STORAGE = "storage"
 GAP = "gap"

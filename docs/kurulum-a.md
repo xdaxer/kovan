@@ -20,9 +20,9 @@ Yerel diskte fsync desteğini ve boş alanı doğrula. Mevcut hesap ve grupları
 groupadd --system kovan-istemci
 groupadd --system kovan-sahip
 groupadd --system kovan-katalog
-useradd --system --user-group --home-dir /var/lib/kovan --no-create-home --shell /usr/sbin/nologin kovan
+useradd --system --user-group --home-dir /var/lib/kovan --no-create-home --shell /usr/sbin/nologin kovand
 useradd --system --user-group --home-dir /var/empty/kovan-arac --no-create-home --shell /usr/sbin/nologin kovan-arac
-usermod -aG kovan-katalog kovan
+usermod -aG kovan-katalog kovand
 usermod -aG kovan-katalog kovan-arac
 usermod -aG kovan-istemci daxer
 ```
@@ -38,13 +38,13 @@ usermod -aG kovan-istemci,kovan-sahip SAHIP
 ```sh
 install -d -o root -g root -m 0755 /opt/kovan /etc/kovan /var/empty/kovan-arac
 install -d -o root -g root -m 0755 /opt/kovan/oto /opt/kovan/oto/empty
-install -d -o kovan -g kovan -m 0700 /var/lib/kovan /var/lib/kovan/keys
-install -d -o kovan -g kovan -m 0700 /var/lib/kovan/gelen /var/lib/kovan/giden
+install -d -o kovand -g kovand -m 0700 /var/lib/kovan /var/lib/kovan/keys
+install -d -o kovand -g kovand -m 0700 /var/lib/kovan/gelen /var/lib/kovan/giden
 python3.14 -m venv /opt/kovan/venv
 /opt/kovan/venv/bin/python -m pip install .
 /opt/kovan/venv/bin/python -m pip check
 ln -s /opt/kovan/venv/bin/kovan /usr/local/bin/kovan
-install -o root -g kovan -m 0640 ornek-ayarlar.json /etc/kovan/ayarlar.json
+install -o root -g kovand -m 0640 ornek-ayarlar.json /etc/kovan/ayarlar.json
 install -o root -g kovan-katalog -m 0640 /dev/null /etc/kovan/araclar.json
 printf '%s\n' '{"surum":1,"araclar":[]}' > /etc/kovan/araclar.json
 install -o root -g root -m 0644 deploy/oto/settings.json /opt/kovan/oto/settings.json
@@ -64,7 +64,7 @@ Etkin komut `--mode server` içermeli. `client.conf` kurma. Henüz soketleri ve 
 `/etc/kovan/ayarlar.json` içinde `ad` için `Venta`, `es.ad` için `Yoldaş`, dinleyici için `127.0.0.1:8765` ve `/ws` değerlerini doğrula. Üç yerel rol başlangıçta `daxer` olur. Kasa `/home/daxer/Documents/ventaOS` dizinidir. A için `otomatik.konu_tur_siniri` değerini 0 yap. Günlük sınır geçerli kalır.
 `es.url` her iki uçta `wss://kovan.daxer.dev/ws` kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. Ayrı sahipte `onay_kipi` için `sahip-hesabi`, aksi durumda aynı ajan ve sahip hesabıyla `ayni-hesap` seç.
 
-Telegram isteğe bağlıdır. Yalnız bu uca ait `bot_token` ve `chat_id` dizgelerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine yaz (kovan:kovan 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
+Telegram isteğe bağlıdır. Yalnız bu uca ait `bot_token` ve `chat_id` dizgelerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine yaz (kovand:kovand 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
 
 Ayar değişiminde aynı dizinde tek bağlantılı normal geçici dosya kullan. Sahip ve kipi koru, dosyayı fsync ile eşitle, atomik olarak yeniden adlandır ve dizini eşitle. [Tasarım bölüm 7](../TASARIM.md) izinleri geçerlidir.
 

@@ -6,8 +6,8 @@ After=network-online.target kovand.socket kovan-arac.socket
 
 [Service]
 Type=simple
-User=kovan
-Group=kovan
+User=kovand
+Group=kovand
 SupplementaryGroups=kovan-katalog
 WorkingDirectory=/var/lib/kovan
 ExecStart=/opt/kovan/venv/bin/kovand --mode server

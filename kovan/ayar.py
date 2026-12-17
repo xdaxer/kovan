@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from . import kripto
 from .protokol import canonical, decode, unb64
 from .sozlesme import AUTH, POLICY, SCHEMA, Config, Fault, Obj, Peer, Remote
+from kovan.sozlesme import SERVICE_USER
 
 
 class System:
@@ -79,8 +80,8 @@ def read_json(path: Path, kind: str) -> Obj:
             _check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, kind, POLICY)
             _check(stat.S_IMODE(info.st_mode) == (0o600 if secret else 0o640), kind, POLICY)
             if SYSTEM.strict:
-                uid = SYSTEM.by_name("kovan").pw_uid if secret else 0
-                group = "kovan-katalog" if kind == "araclar" else "kovan"
+                uid = SYSTEM.by_name(SERVICE_USER).pw_uid if secret else 0
+                group = "kovan-katalog" if kind == "araclar" else SERVICE_USER
                 _check((info.st_uid, info.st_gid) == (uid, SYSTEM.gid(group)), kind, POLICY)
             with open(fd, "rb", closefd=False) as source:
                 data = source.read(limit + 1)
@@ -100,7 +101,7 @@ def _roles(raw):
     _check(mode in ("ayni-hesap", "sahip-hesabi"), "onay_kipi")
     ids = {}
     try:
-        forbidden = {0, SYSTEM.by_name("kovan").pw_uid, SYSTEM.by_name("kovan-arac").pw_uid}
+        forbidden = {0, SYSTEM.by_name(SERVICE_USER).pw_uid, SYSTEM.by_name("kovan-arac").pw_uid}
         for role, name in local.items():
             _check(type(name) is str and name and "\0" not in name, "yerel." + role)
             user = SYSTEM.by_name(name)

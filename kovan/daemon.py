@@ -14,6 +14,7 @@ from .depo import Store
 from .protokol import decode
 from .sozlesme import Clock, Config, Context, Fault, Peer
 from .teslim import Delivery
+from kovan.sozlesme import SERVICE_USER
 
 
 @dataclass
@@ -252,7 +253,7 @@ async def run(ctx: Context) -> None:
 
 
 async def _main(mode):
-    ayar.check_service(Peer(os.geteuid(), os.getegid(), os.getpid()), "kovan")
+    ayar.check_service(Peer(os.geteuid(), os.getegid(), os.getpid()), SERVICE_USER)
     ctx = build(mode, Path("/"), Clock())
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, ctx.stop.set)

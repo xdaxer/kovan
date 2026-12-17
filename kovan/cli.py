@@ -21,6 +21,7 @@ from pathlib import Path
 from . import __version__, ayar, ipc, kripto
 from .protokol import canonical, decode
 from .sozlesme import Clock, Fault, Obj
+from kovan.sozlesme import SERVICE_USER
 
 ROOT = Path("/")
 EXIT = {"schema": 2, "usage": 2, "policy": 3, "forbidden": 3, "limit": 3,
@@ -375,7 +376,7 @@ def _offline(root, op, args):
 
 
 def _child(root, op, args):
-    account = pwd.getpwnam("kovan")
+    account = pwd.getpwnam(SERVICE_USER)
     if not account.pw_uid or not account.pw_gid:
         raise Fault("auth")
     read, write = os.pipe()
@@ -413,7 +414,7 @@ def _child(root, op, args):
 def _write_config(root, raw, old_rev):
     path = root / "etc/kovan/ayarlar.json"
     ayar._validate(raw)
-    with _publish(path, replace=True, group=ayar.SYSTEM.gid("kovan")) as target:
+    with _publish(path, replace=True, group=ayar.SYSTEM.gid(SERVICE_USER)) as target:
         target.write(canonical(raw))
         if ayar.load(root).rev != old_rev:
             raise Fault("conflict")

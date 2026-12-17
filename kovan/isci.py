@@ -17,6 +17,7 @@ from . import ayar, protokol
 from .araclar import Plan, data_file, plan, read_catalog
 from .cerceve import read_frame, write_frame
 from .sozlesme import CLOSED, SCHEMA, TIMEOUT, Fault, Obj
+from kovan.sozlesme import SERVICE_USER
 
 _SOCKET = Path("/run/kovan-arac.sock")
 _CATALOG = Path("/etc/kovan/araclar.json")
@@ -157,7 +158,7 @@ async def _perform(call, reader):
 async def _handle(reader, writer):
     try:
         peer = ayar.peercred(writer.get_extra_info("socket"))
-        ayar.check_service(peer, "kovan")
+        ayar.check_service(peer, SERVICE_USER)
         req = await asyncio.wait_for(read_frame(reader), 5)
         rid = req.get("rid")
         if type(rid) is not str or not protokol._ID.fullmatch(rid):
@@ -197,7 +198,7 @@ async def _serve(sock):
 
 async def request(call: Obj) -> Obj:
     _validate_call(call)
-    ayar.check_socket(_SOCKET, "kovan")
+    ayar.check_socket(_SOCKET, SERVICE_USER)
     rid = str(uuid.uuid4())
     try:
         reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(_SOCKET), 5)
@@ -230,7 +231,7 @@ async def request(call: Obj) -> Obj:
 def main() -> int:
     try:
         ayar.check_service(ayar.Peer(os.geteuid(), os.getegid(), os.getpid()), "kovan-arac")
-        with ayar.activation(_SOCKET, "kovan") as sock:
+        with ayar.activation(_SOCKET, SERVICE_USER) as sock:
             asyncio.run(_serve(sock))
     except (OSError, Fault):
         return 1

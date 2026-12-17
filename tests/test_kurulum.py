@@ -55,7 +55,7 @@ class Installation(unittest.TestCase):
         self.assertIn("ExecStart=\nExecStart=/opt/kovan/venv/bin/kovand --mode client\n",
                       (UNITS / "client.conf").read_text())
         for name, path, group in (("kovand", ipc.SOCKET, "kovan-istemci"),
-                                  ("kovan-arac", isci._SOCKET, "kovan")):
+                                  ("kovan-arac", isci._SOCKET, "kovand")):
             unit = (UNITS / (name + ".socket")).read_text().splitlines()
             for prop in ("ListenStream=" + str(path), "SocketUser=root", "SocketGroup=" + group,
                          "SocketMode=0660", "Accept=no", "Service=" + name + ".service"):

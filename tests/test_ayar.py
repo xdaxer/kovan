@@ -25,7 +25,7 @@ class Accounts:
     def __init__(self):
         self.users = {}
         self.members = {}
-        for uid, name in enumerate(("root", "kovan", "kovan-arac", "daxer", "owner", "runner", "other")):
+        for uid, name in enumerate(("root", "kovand", "kovan-arac", "daxer", "owner", "runner", "other")):
             self.users[name] = SimpleNamespace(pw_uid=uid, pw_gid=uid+10, pw_name=name)
             self.members[name] = [uid+10, 50]
         self.members["owner"].append(51)
@@ -94,7 +94,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
             "es.url": ["ws://a/ws", "wss:///ws", "wss://u@a/ws", "wss://a/ws?",
                        "wss://a/ws#x", "wss://a:0/ws", "wss://a:65536/ws", "wss://a/x",
                        "wss://[x/ws", "wss://a\n/ws", "wss://a b/ws", "wss://[::1]evil/ws"],
-            "yerel.ajan": ["root", "kovan", "kovan-arac", "missing", 1, "owner"],
+            "yerel.ajan": ["root", "kovand", "kovan-arac", "missing", 1, "owner"],
             "onay_kipi": ["sahip-hesabi", "yanlis"], "otomatik.acik": [1, True],
             "otomatik.gunluk_sinir": [0, 100001, True], "otomatik.izinler.kod": [0, "false"],
             "otomatik.konu_tur_siniri": [-1, 1001, True, None],
@@ -245,10 +245,10 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
         cfg = self.load()
         for op in ("approve", "job.take", "fetch", "draft.msg"):
             ayar.authorize(Peer(3, 13, 1), op, cfg)
-        ayar.check_service(Peer(1, 11, 2), "kovan")
+        ayar.check_service(Peer(1, 11, 2), "kovand")
         for peer in (Peer(2, 11, 2), Peer(1, 50, 2), Peer(0, 0, 2)):
             with self.assertRaises(Fault):
-                ayar.check_service(peer, "kovan")
+                ayar.check_service(peer, "kovand")
 
     def test_socket(self):
         a, b = socket.socketpair()

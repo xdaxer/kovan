@@ -69,16 +69,16 @@ Sıkı onayda mevcut ayrı bir insan hesabı kullanılır. Aynı hesabı iki gru
 |---|---|---|
 | `/opt/kovan/` | root:root 0755 | venv, kurulu paket, sabit koşucu ayarları ve istem |
 | `/etc/kovan/` | root:root 0755 | Gizli dosyalar kendi izinleriyle korunur |
-| `/etc/kovan/ayarlar.json` | root:kovan 0640 | Politikalar ve eş açık anahtarları |
+| `/etc/kovan/ayarlar.json` | root:kovand 0640 | Politikalar ve eş açık anahtarları |
 | `/etc/kovan/araclar.json` | root:kovan-katalog 0640 | İki sürecin okuduğu yerel liste |
-| `/etc/kovan/telegram.json` | kovan:kovan 0600 | Yalnız bildirim sırları |
-| `/var/lib/kovan/` | kovan:kovan 0700 | DB, WAL ve SHM dosyaları 0600 |
-| `/var/lib/kovan/keys/` | kovan:kovan 0700 | `kimlik.json` 0600 |
-| `/var/lib/kovan/giden/` | kovan:kovan 0700 | Dondurulmuş kaynak kopyaları 0600 |
-| `/var/lib/kovan/gelen/` | kovan:kovan 0700 | Karantina ve yarım dosyalar 0600 |
+| `/etc/kovan/telegram.json` | kovand:kovand 0600 | Yalnız bildirim sırları |
+| `/var/lib/kovan/` | kovand:kovand 0700 | DB, WAL ve SHM dosyaları 0600 |
+| `/var/lib/kovan/keys/` | kovand:kovand 0700 | `kimlik.json` 0600 |
+| `/var/lib/kovan/giden/` | kovand:kovand 0700 | Dondurulmuş kaynak kopyaları 0600 |
+| `/var/lib/kovan/gelen/` | kovand:kovand 0700 | Karantina ve yarım dosyalar 0600 |
 | `/var/empty/kovan-arac/` | root:root 0755 | Boş çalışma dizini |
 | `/run/kovan.sock` | root:kovan-istemci 0660 | CLI, olay ve koşucu RPC |
-| `/run/kovan-arac.sock` | root:kovan 0660 | Yalnız kovand işçi istemcisi olabilir |
+| `/run/kovan-arac.sock` | root:kovand 0660 | Yalnız kovand işçi istemcisi olabilir |
 | `%t/kovan-oto.lock` | kullanıcı 0600 | Kullanıcı çalışma dizininde tek koşucu kilidi |
 
 Soketleri PID 1 yaratır. Her hizmet `LISTEN_PID`, `LISTEN_FDS=1`, fd 3, tür ve yolu denetler.
@@ -874,9 +874,9 @@ A ve B aynı doğrulanmış sürümden kurulur. Örnekler systemd kullanan Linux
 groupadd --system kovan-istemci
 groupadd --system kovan-sahip
 groupadd --system kovan-katalog
-useradd --system --user-group --home-dir /var/lib/kovan --no-create-home --shell /usr/sbin/nologin kovan
+useradd --system --user-group --home-dir /var/lib/kovan --no-create-home --shell /usr/sbin/nologin kovand
 useradd --system --user-group --home-dir /var/empty/kovan-arac --no-create-home --shell /usr/sbin/nologin kovan-arac
-usermod -aG kovan-katalog kovan
+usermod -aG kovan-katalog kovand
 usermod -aG kovan-katalog kovan-arac
 usermod -aG kovan-istemci daxer
 ```
@@ -886,13 +886,13 @@ usermod -aG kovan-istemci daxer
 ```sh
 install -d -o root -g root -m 0755 /opt/kovan /etc/kovan /var/empty/kovan-arac
 install -d -o root -g root -m 0755 /opt/kovan/oto /opt/kovan/oto/empty
-install -d -o kovan -g kovan -m 0700 /var/lib/kovan /var/lib/kovan/keys
-install -d -o kovan -g kovan -m 0700 /var/lib/kovan/gelen /var/lib/kovan/giden
+install -d -o kovand -g kovand -m 0700 /var/lib/kovan /var/lib/kovan/keys
+install -d -o kovand -g kovand -m 0700 /var/lib/kovan/gelen /var/lib/kovan/giden
 python3 -m venv /opt/kovan/venv
 /opt/kovan/venv/bin/python -m pip install .
 /opt/kovan/venv/bin/python -m pip check
 ln -s /opt/kovan/venv/bin/kovan /usr/local/bin/kovan
-install -o root -g kovan -m 0640 ornek-ayarlar.json /etc/kovan/ayarlar.json
+install -o root -g kovand -m 0640 ornek-ayarlar.json /etc/kovan/ayarlar.json
 install -o root -g kovan-katalog -m 0640 /dev/null /etc/kovan/araclar.json
 printf '%s\n' '{"surum":1,"araclar":[]}' > /etc/kovan/araclar.json
 install -o root -g root -m 0644 deploy/oto/settings.json /opt/kovan/oto/settings.json
@@ -969,8 +969,8 @@ After=network-online.target kovand.socket kovan-arac.socket
 
 [Service]
 Type=simple
-User=kovan
-Group=kovan
+User=kovand
+Group=kovand
 SupplementaryGroups=kovan-katalog
 WorkingDirectory=/var/lib/kovan
 ExecStart=/opt/kovan/venv/bin/kovand --mode server
@@ -1014,7 +1014,7 @@ Description=Kovan tool worker socket
 [Socket]
 ListenStream=/run/kovan-arac.sock
 SocketUser=root
-SocketGroup=kovan
+SocketGroup=kovand
 SocketMode=0660
 Accept=no
 RemoveOnStop=yes
