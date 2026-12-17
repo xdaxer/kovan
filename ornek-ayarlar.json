@@ -40,6 +40,8 @@
     "bosluk_mib": 512
   },
   "telegram": {
-    "acik": false
+    "acik": false,
+    "icerik": false,
+    "es_aktarim": false
   }
 }

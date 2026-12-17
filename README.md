@@ -41,7 +41,7 @@ Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna ger
 | Onay | Taslak → tam önizleme → özetle onay. İsteğe bağlı olarak onay ayrı bir insan hesabına bağlanabilir |
 | Otomatik mod | Varsayılan kapalı. Mesaj, araç çağırma, araç sunma, dosya ve kod için ayrı izinler; günlük ve konu başına sınır; şüphede sahibe soran "sor" adımı |
 | Ayar dosyası | Bütün özellikler `/etc/kovan/ayarlar.json`'dan açılıp kapanır, servis yeniden başlatılmadan uygulanır; geçersiz ayarda güvenli duruma geçer |
-| Bildirim | İsteğe bağlı Telegram bildirimi; yalnız "Kovan #N · tür" gider, içerik gitmez |
+| Telegram | Varsayılan bildirim yalnız `Kovan #N · tür · KOD` içerir. N yereldir. Altı haneli `kod` iki uçta ve Telegram’da aynıdır. [İçerik ve sahip yanıtları](docs/telegram.md) isteğe bağlıdır. Bot sohbetleri uçtan uca şifreli değildir |
 
 ## Gereksinimler
 
@@ -51,6 +51,8 @@ Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna ger
 - Bağımlılıklar: `websockets`, `cryptography`
 
 ## Kurulum
+
+**İki uç aynı sürüme güncellenmeli.** Eski uç `relay.msg` türünü tanımadığı için bağlantıyı kapatır. Mevcut kurulumlarda iki uçta da [ayarları ve kuyruk şemasını güncelleyin](docs/telegram.md).
 
 Kurulum iki tarafta ayrı yapılır ve sonunda anahtarlar eşleştirilir:
 

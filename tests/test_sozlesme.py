@@ -157,6 +157,12 @@ class WireTest(unittest.TestCase):
                     {"subject": "ş" * 129}, {"text": "ç" * 32769}, {"text": " \u200b\t"},
                     {"subject": ""}, {"reply_to": "bad"}, {"text": "a" + "\0" * 50000})
 
+    def test_relay(self):
+        validate_data("relay.msg", dict(reply_to=ID, text="ş" * 32768))
+        self.reject("relay.msg", {"reply_to": None}, {"reply_to": 1}, {"reply_to": "bad"},
+                    {"text": ""}, {"text": " \u200b\t"}, {"text": "ş" * 32769},
+                    {"text": "a" + "\0" * 50000}, {"thread": ID})
+
     def test_catalog(self):
         tools = [dict(TOOL, name=f"a{i:02}", description="ş" * 256) for i in range(32)]
         for value in ([], tools):

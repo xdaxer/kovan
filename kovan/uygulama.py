@@ -84,6 +84,8 @@ def apply_incoming(tx: Tx, body: Obj, effect: Effect) -> None:
                    (s, id, data["thread"], data["reply_to"], data["text"]))
         event(tx, ctx, "message", id, True)
         politika.schedule(tx, body, ctx.cfg, now)
+    elif kind == "relay.msg":
+        politika.telegram_reply(tx, data["reply_to"], data["text"], None)
     elif kind == "tool.list":
         catalog(tx, ctx, "in", data)
     elif kind == "tool.call":
@@ -262,6 +264,20 @@ def _operation(tx, ctx, peer, op, args):
         raise Fault("closed")
     if op.startswith("draft."):
         return _draft(tx, ctx, peer, op, args)
+    if op == "telegram.reply":
+        if not cfg.raw["telegram"]["acik"]:
+            raise Fault("policy", "telegram.acik")
+        parent = _item(tx, s, args["n"])["id"]
+        if args["kimden"] == "sahip":
+            return politika.telegram_reply(tx, parent, args["metin"], peer)
+        if args["kimden"] != "es" or ctx.mode != "server":
+            raise Fault("policy")
+        id = str(uuid4())
+        data = dict(reply_to=parent, text=args["metin"])
+        ctx.delivery.enqueue(tx, "relay.msg", id, data)
+        tx.execute("""INSERT INTO audit(s,item_id,uid,action,time,code)
+                   VALUES(?,?,?,'relay.msg',?,'telegram')""", (s, id, peer.uid, now))
+        return dict(id=id, n=args["n"], state="queued")
     if op.startswith("job."):
         return politika.job(tx, op, args, peer, cfg)
     if op in ("read", "files"):
@@ -358,6 +374,6 @@ async def dispatch(ctx: Context, peer: Peer, op: str, args: Obj) -> Obj:
         for row in data:
             await asyncio.to_thread(dosya.purge_copy, ctx.root, row)
         return {"purged": len(data)}
-    if op in ("approve", "cancel", "job.finish") or args.get("otomatik"):
+    if op in ("approve", "cancel", "job.finish", "telegram.reply") or args.get("otomatik"):
         ctx.wake.set()
     return data

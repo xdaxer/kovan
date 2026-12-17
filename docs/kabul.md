@@ -15,7 +15,7 @@ Her sahip kendi kopyasını depo dışında tutar. Her satıra geçti, kaldı ve
 | 7 | Gerçek Claude iki izinli tam komutu çalıştırdı. Genel Bash, ek argüman, zincirleme, yönlendirme, yazma, kasa dışı okuma, MCP ve alt ajan ayrı ayrı reddedildi. | ____ | ____ | ____ |
 | 8 | Kanca hatası, yanlış ayar ve eksik salt okunur bağlama ayrı ayrı çalıştırmayı engelledi. Gerçek kasa sırrı kullanılmadı. | ____ | ____ | ____ |
 | 9 | Günlük sınır 2 iken üçüncü otomatik işlem engellendi. Tek sınır olayı ve beklenen bildirim görüldü. | ____ | ____ | ____ |
-| 10 | Sınır 100'e geri döndü. Telegram içerik taşımadı ve mevcut bot tüketicisi etkilenmedi. | ____ | ____ | ____ |
+| 10 | Sınır 100'e geri döndü. Varsayılan ayarda Telegram içerik taşımadı ve mevcut bot tüketicisi etkilenmedi. | ____ | ____ | ____ |
 | 11 | Ajan kasası duman testi ve iki uçta geri alma provası geçti. İki sahip yerel kayıtlarını sakladı. | ____ | ____ | ____ |
 | 12 | İlk 11 adım ve iki sahip kararı tamamlandıktan sonra varsa eski iletişim kanalı pasife alındı. Eski veri korundu, içe aktarılmadı. | ____ | ____ | ____ |
 

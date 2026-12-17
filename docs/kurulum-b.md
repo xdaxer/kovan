@@ -84,6 +84,8 @@ Her iki uçta `es.url` içindeki `kovan.example.com` yer tutucusunu A sunucusunu
 
 Telegram isteğe bağlıdır. Yalnız bu uca ait `bot_token` ve `chat_id` dizgelerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine yaz (kovand:kovand 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
 
+İki uç aynı sürüme güncellenmeli. Ortak botta B'nin kendi bildirimlerini açması gerekmez. A üzerinden gelen yanıtların yerel sahip onayını beklemesi için `telegram.es_aktarim` kapalı kalsın. [Telegram güven ilişkisi ve sürüm geçişini](telegram.md) incele.
+
 Ayar değişiminde aynı dizinde tek bağlantılı normal geçici dosya kullan. Sahip ve kipi koru, dosyayı fsync ile eşitle, atomik olarak yeniden adlandır ve dizini eşitle. [Tasarım bölüm 7](../TASARIM.md) izinleri geçerlidir.
 
 ## 4. İki uçta çevrimdışı eşle

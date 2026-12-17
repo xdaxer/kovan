@@ -95,15 +95,34 @@ def _check(db):
             raise Fault("desync")
 
 
-def _inbox_schema():
+def _queue_schema(table):
     schema = Path(__file__).with_name("sema.sql").read_text(encoding="utf-8")
-    return schema[schema.index("CREATE TABLE inbox"):].split(";", 1)[0]
+    return schema[schema.index("CREATE TABLE " + table):].split(";", 1)[0]
+
+
+def _check_queues(db, legacy):
+    for table in ("inbox", "outbox"):
+        expected = _queue_schema(table)
+        if legacy == "f1":
+            expected = expected.replace(" OR outcome='rejected'", "")
+        if legacy:
+            expected = expected.replace("'relay.msg',", "")
+        if db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone() != (expected,):
+            raise Fault("schema", table)
 
 
 def migrate_inbox(root: Path) -> None:
-    """Yalnız hizmet ve soket kapalıyken kovan hesabıyla eski v1 kısıtını değiştir."""
-    with closing(_connect(root, False, legacy=True)) as db, directory(root) as parent:
-        name = "kovan.db.pre-f1"
+    _migrate(root, "f1")
+
+
+def migrate_relay(root: Path) -> None:
+    """İki kuyrukta relay.msg desteği. Yalnız çevrimdışı, kovand hesabıyla."""
+    _migrate(root, "t2")
+
+
+def _migrate(root, legacy):
+    with closing(_connect(root, False, legacy)) as db, directory(root) as parent:
+        name = "kovan.db.pre-" + legacy
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         os.close(os.open(name, flags, 0o600, dir_fd=parent))
         with closing(sqlite3.connect(root / "var/lib/kovan" / name)) as backup:
@@ -113,12 +132,18 @@ def migrate_inbox(root: Path) -> None:
         db.row_factory = None
         db.execute("BEGIN IMMEDIATE")
         db.execute("ALTER TABLE inbox RENAME TO old_inbox")
-        db.execute(_inbox_schema())
+        db.execute(_queue_schema("inbox"))
         db.execute("""INSERT INTO inbox SELECT s,seq,id,type,digest,
                    CASE WHEN outcome='accepted' THEN body END,sig,receipt,received,outcome
                    FROM old_inbox""")
         db.execute("DROP TABLE old_inbox")
         db.execute("CREATE INDEX inbox_type ON inbox(s,type,seq)")
+        db.execute("ALTER TABLE outbox RENAME TO old_outbox")
+        db.execute(_queue_schema("outbox"))
+        db.execute("INSERT INTO outbox SELECT * FROM old_outbox")
+        db.execute("DROP TABLE old_outbox")
+        db.execute("CREATE INDEX outbox_state ON outbox(s,state,seq)")
+        _check_queues(db, False)
         _check(db)
         db.execute("COMMIT")
 
@@ -159,11 +184,7 @@ def _connect(root, create, legacy=False):
                 db.execute("PRAGMA synchronous").fetchone() != (2,) or
                 db.execute("PRAGMA user_version").fetchone() != (1,)):
             raise Fault("storage")
-        expected = _inbox_schema()
-        if legacy:
-            expected = expected.replace(" OR outcome='rejected'", "")
-        if db.execute("SELECT sql FROM sqlite_master WHERE name='inbox'").fetchone() != (expected,):
-            raise Fault("schema", "inbox")
+        _check_queues(db, legacy)
         _check(db)
         db.row_factory = sqlite3.Row
         return db

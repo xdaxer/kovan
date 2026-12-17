@@ -226,6 +226,7 @@ Desteklenmeyen ana sürüme düşürme yapılmaz. Alan ekleme de iki uçta sür�
 | Tür | `data` alanları | Anlam |
 |---|---|---|
 | `msg` | `thread:id,subject:str,text:str,reply_to:id?` | İlk iletide thread kendi id'si, yanıt aynı konudaki bilinen msg'ye bağlanır |
+| `relay.msg` | `reply_to:id,text:str` | A’dan B’ye Telegram yanıtı, bilinen bir msg atası zorunlu, text sınırları msg ile aynı (Ek C) |
 | `tool.list` | `rev:hex32,tools:array` | Tam katalog, boş dizi bütün ilanları kaldırır |
 | `tool.call` | `name:str,rev:hex32,args:object,thread:id?` | Çağrı kimliği kayıt id'sidir |
 | `tool.result` | `call_id:id,status:str,stdout:str,stderr:str,exit:int?,ms:int,cut:bool` | Bir çağrı için tek son durum |
@@ -455,7 +456,9 @@ Boş kimlik alanları kurulum durumunu gösterir. Bu durumda yerel tanılama ça
     "bosluk_mib": 512
   },
   "telegram": {
-    "acik": false
+    "acik": false,
+    "icerik": false,
+    "es_aktarim": false
   }
 }
 ```
@@ -484,6 +487,8 @@ Boş kimlik alanları kurulum durumunu gösterir. Bu durumda yerel tanılama ça
 | `dosya.parca_kib` | 64,128,256,512,1024 seçeneklerinden biri, yerel yeni teklifte kullanılır |
 | `dosya.bosluk_mib` | 64–65536 tamsayı, bekleyen rezervasyonlardan sonra bırakılacak disk payı |
 | `telegram.acik` | true ise geçerli ayrı sır dosyası ve HTTPS bildirim işçisi gerekir |
+| `telegram.icerik` | Boolean, varsayılan false. Açılırsa her iki sohbette bildirimlere içerik eklenir |
+| `telegram.es_aktarim` | Boolean, varsayılan false. B, A üzerinden gelen yanıtı doğrudan onaylayabilir (Ek C) |
 
 ### 7.2 Değişiklik uygulama
 
@@ -580,14 +585,17 @@ Aşağıdaki örnek yalnız belge içindedir. Çalıştırılabilir yollar kurul
 ```
 
 Token 1–256 ASCII harf, sayı, iki nokta, tire veya alt çizgi içerir. chat_id sıfır olmayan işaretli ondalık kimlik dizgesidir.
-`es_chat_id` aynı doğrulamadan geçer. Varsa giden mesaj, çağrı ve sonuç için kalıcı ACK alındığında, dosya için yalnız aktarım tamamlandığında bu sohbete de içeriksiz bildirim gönderilir.
+`es_chat_id` aynı doğrulamadan geçer. Varsa giden mesaj, çağrı ve sonuç için kalıcı ACK alındığında, dosya için yalnız aktarım tamamlandığında bu sohbete de bildirim gönderilir.
 Bu bildirimler aynı kuyruk, tekrar ve gizlilik kurallarına tabidir. Ayrıntılar Ek B'dedir.
 
 Sabit Telegram Bot API ana makinesine doğrulanmış TLS ile yalnız [sendMessage](https://core.telegram.org/bots/api#sendmessage) POST edilir.
 İstek gövdesi yalnız chat_id ve text içerir. Proxy ortamı, yönlendirme, parse_mode, getUpdates ve webhook yönetimi kapalıdır.
 Mevcut botun diğer sürecine dokunulmaz. Her uç kendi sırlarını kullanır.
-Metin izin listesi `Kovan #N · mesaj`, `Kovan #N · araç`, `Kovan #N · sonuç`, `Kovan #N · dosya`, `Kovan #N · onay` ve `Kovan · sınır U/L` olur.
-N yerel items.n değeridir. Dosya yalnız tamamlanınca, sonuç çağrının numarasıyla bildirilir.
+Öğe bildirimlerinin ilk satırı her iki sohbet için `Kovan #N · tür · KOD` olur. Tür yalnız `mesaj`, `araç`, `sonuç`, `dosya` veya `onay` olabilir.
+N bildiren ucun yerel items.n değeridir. KOD bölüm 8.1'deki ortak koddur. Sonuç çağrının, tamamlanmış dosya teklifin numarasını ve kodunu taşır.
+Örnek ilk satır `Kovan #18 · mesaj · 2471a6` olur. Botun okuduğu `Kovan #N · ` öneki korunur.
+`Kovan · sınır U/L` ve `Kovan · konu sınırı` değişmez. Varsayılan olarak yalnız ilk satır gönderilir.
+Ek B ve Ek C'deki öğe başlıklarına da bu kod eklenir. İçerik ve yanıt sözleşmesi Ek C'dedir.
 Bildirim anahtarı olay türü ve öğe kimliği veya UTC günüdür. Aynı kabul ikinci bildirim yaratmaz.
 HTTPS süre sınırı 5 saniyedir. Ağ, 429 ve 5xx hatasında 5, 30, 300 saniye sonra denenir, sonra failed olur.
 Yanıt kaybında Telegram tarafında çift bildirim mümkündür. Bildirim hatası ACK'i ve günlük sınırı etkilemez.
@@ -599,6 +607,8 @@ URL, yanıt, istisna metni, token, sohbet kimliği, başlık ve dosya adı hiçb
 
 Komut biçimi `kovan [--json] <komut> ...` olur. `--json` son argüman olarak da kabul edilir. Yerel id, pozitif ondalık items.n veya tam UUID'dir.
 Tel ve JSON her zaman UUID kullanır. Başarı çıktısında ayrıca yerel n bulunur. Kısa UUID kabul edilmez.
+CLI, insan ve JSON çıktılarında öğenin tam id ve yerel n alanlarına `kod` ekler. Kod, tireleri kaldırılmış tel UUID'sinin ilk altı küçük hex karakteridir.
+İki uçta aynı öğenin kodu aynıdır. Farklı öğelerin kodları çakışabilir. Kod onay özetine veya tel kaydına eklenmez.
 Konu id'si kök msg UUID'si veya onun n değeridir. Yeni işlemlerde yalnız etkin akış seçilebilir.
 CLI varsayılan olarak tek insan çıktısı verir. Hata stderr, başarı stdout üzerindedir.
 `--json` tek satır `{"v":1,"ok":true,"data":...}` veya `{"v":1,"ok":false,"error":{"code":"...","field":null}}` üretir.
@@ -615,6 +625,7 @@ Aşağıdaki satırlarda `kovan` öneki ortaktır. Köşeli parantez isteğe ba�
 |---|---|
 | `durum` | mod, akış, yerel ve eş kid, bağlantı, son ACK, kuyruk uzunluğu, bekleyen onay, disk, otomasyon ve hata kodları |
 | `oku [--hepsi] [--konu ID] [--sonra N] [--adet N] [--isaretleme]` | Varsayılan okunmamış gelen kullanıcı öğeleri, hepsi ile iki yön ve okunmuşlar dahil |
+| `telegram-yanit --kimden sahip\|es (--n N \| --kod KOD) --stdin` | Ek C'deki sahip yanıtı için tek hedef seçer |
 | `taslak mesaj --baslik TEXT (--metin TEXT \| --stdin) [--konu ID] [--yanit ID] [--otomatik]` | Mesaj taslağı, kimlik, durum, önizleme ve özet |
 | `taslak arac AD --parametre JSON [--konu ID] [--otomatik]` | Son karşı ilanına bağlı çağrı taslağı |
 | `taslak dosya YOL [--kod] [--konu ID] [--otomatik]` | Yerel anlık kopya, sınıf ve SHA-256 dahil taslak |
@@ -636,8 +647,9 @@ Aşağıdaki satırlarda `kovan` öneki ortaktır. Köşeli parantez isteğe ba�
 
 - `--adet` 1–100, varsayılan 20 olur. Sıra artan n, `--sonra` hariç alt sınırdır. Sayfa en çok 1 MiB olur.
 - `oku` başarılı yazımdan sonra gösterilen gelen n değerlerini ayrı RPC ile işaretler. `--isaretleme` bunu atlar.
-- `oku` öğesi `{n,id,type,dir,state,created,thread,read_at,content}` taşır. content ilgili mesaj, çağrı ve varsa sonuç veya teklif alanlarıdır.
+- `oku` öğesi `{n,id,kod,type,dir,state,created,thread,read_at,content}` taşır. content ilgili mesaj, çağrı ve varsa sonuç veya teklif alanlarıdır.
 - Sonuç ve tamamlanmış dosya ilgili satırı tekrar okunmamış yapar. Her satır `version` olarak o öğenin en büyük events.n değerini taşır. `mark` yalnız aynı sürüm için okundu yazar.
+- `telegram-yanit --kod` yalnız `[0-9a-f]{6}` kabul eder. CLI etkin akışın tüm öğelerini işaretlemeden tarar. Çakışmada 5, eşleşme yoksa veya öğe mesaj değilse 4 döner. Tek mesajın n değeri Ek C'deki değişmeyen RPC'ye gider.
 - `--stdin` katı UTF-8'i aynen korur. Kabuk geçmişi ve süreç listesine hassas metin bırakmamak için tercih edilir.
 - `--yanit` verilirse konu atadan türetilir. Çelişen başlık veya konu reddedilir.
 - Parametre JSON'u yalnız object olabilir. `--parametre -` stdin okur. CLI'ye uzak metinden komut üretilmez.
@@ -1493,3 +1505,35 @@ Metin sırasıyla `Kovan #N · mesaj`, `Kovan #N · araç`, `Kovan #N · sonuç`
 N gönderenin yerel `items.n` değeridir. Sonuçta çağrının, dosyada teklifin numarası kullanılır. Alıcıdaki numara farklı olabilir.
 Gelen kayıt, ret, yinelenen ACK, yerel onay ve sınır uyarıları eş bildirimi üretmez.
 Gönderim denemesinde `es_chat_id` kaldırılmışsa bekleyen eş bildirimi `failed` olur ve yerel sohbete yönlendirilmez.
+
+
+## Ek C. Telegram içeriği ve sahip yanıtları
+
+`telegram.icerik` açıkken gönderim denemesinde yerel ve eş bildirimlerinin ilk satırı korunur.
+Mesajda konu başlığı ve metin, çağrıda ad ve kanonik parametre JSON’u, sonuçta durum, çıkış kodu
+ve stdout, dosyada ad ve bayt sayısı eklenir. stderr, çalıştırma planı ve dosya içeriği gönderilmez.
+Onay ve sınır uyarıları sabit kalır. LF dışındaki kontrol karakterleri ve yön denetimleri temizlenir.
+Metin ilk satır dahil 4096 karakteri aşarsa son karakter yerine `…` konur.
+
+`getUpdates` yalnız A’daki ayrı bot sürecinin işidir. Yanıt alımı varsayılan olarak kapalı tutulur.
+Etkinleştirilen bot göndereni, sohbeti ve yanıtlanan özgün bot bildirimini doğrular, yinelenen
+güncellemeleri eler. İki sohbet için de N, A’daki pozitif yerel mesaj numarasıdır.
+Yerel `telegram.acik` açıkken yalnız sahip rolü `kovan telegram-yanit --kimden sahip|es --n N --stdin` çağırabilir.
+IPC işlemi `telegram.reply` tam olarak `{kimden,n,metin}` alır. Metin katı UTF-8 olarak korunur.
+Bölüm 4.3 gereği yalnız etkin akışta bilinen msg kayıtlarına yanıt verilir.
+
+- `sahip` aynı konuyu ve başlığı kullanır. Yeni msg doğrudan onaylanır ve audit.code `telegram` olur.
+- `es` için A yalnız atanın tel kimliğini ve sahibin metnini `relay.msg` ile B’ye taşır.
+  Aktarım bölüm 4’ün kalıcı sırasını, imzasını, zarfını ve ACK kurallarını kullanır.
+  Ayrı bir kullanıcı öğesi, bot bildirimi veya model işi oluşturmaz.
+- B kabul işleminde aynı başlık ve atayla kendi giden msg taslağını açar. `telegram.es_aktarim`
+  kapalıysa `approval` olayı üretir ve yerel onayı bekler. Açıksa kendi anahtarıyla imzalayıp
+  kuyruğa alır ve audit.code `telegram-aktarim` olur. B’de bildirim işçisi kapalı kalabilir.
+  Aktarım ACK’i B’nin kabulünü gösterir. Asıl yanıtın teslimi kendi ACK’i ile izlenir.
+  Sahip yanıtları otomatik bütçeyi tüketmez.
+
+Telegram bot sohbetleri uçtan uca şifreli değildir. Telegram içeriği görebilir.
+Telegram hesabını ele geçiren biri yanıt yazabilir. B, A’nın botuna ve A’daki sahip hesabına
+güvenir. A’nın imzası Telegram gönderenini kanıtlamaz. Bu yüzden `es_aktarim` varsayılan kapalıdır.
+İki uç aynı sürüme güncellenmeli. Eski uç bilinmeyen türde bağlantıyı kapatır.
+Çevrimdışı geçişte bölüm 6.2 uyarınca yedek alınıp inbox ve outbox tür kısıtları birlikte güncellenir.

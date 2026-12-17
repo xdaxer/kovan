@@ -27,6 +27,7 @@ FIELDS = {
     "cancel": "id", "tools": "karsi", "files": "sonra adet", "fetch": "id",
     "config": "", "validate": "", "public": "", "watch": "sonra bir bekle",
     "purge": "id once", "auto.resume": "id",
+    "telegram.reply": "kimden n metin",
     "auto.status": "", "admin.rev": "", "job.take": "",
     "job.finish": "trigger_id lease policy_rev action", "job.fail": "trigger_id lease code",
 }
@@ -87,7 +88,11 @@ def validate(op, args):
             for item in value:
                 _require(type(item) is dict and item.keys() == {"n", "version"}
                          and _int(item["n"], 1) and _int(item["version"], 1))
-    if op == "draft.msg":
+    if op == "telegram.reply":
+        _require(args["kimden"] in ("sahip", "es"), "kimden")
+        _require(_int(args["n"], 1), "n")
+        validate_data("relay.msg", dict(reply_to=str(uuid.uuid4()), text=args["metin"]))
+    elif op == "draft.msg":
         validate_data("msg", dict(subject=args["baslik"], text=args["metin"],
                                   thread=str(uuid.uuid4()), reply_to=None))
     elif op == "draft.call":

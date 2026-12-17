@@ -235,7 +235,7 @@ def _turn(tx, row, automatic, cfg, now):
                (SELECT id FROM items WHERE s=? AND thread=?)""", (s, s, thread))
 
 
-def _approve(tx, id, expected, peer, cfg, automatic):
+def _approve(tx, id, expected, peer, cfg, automatic, source="approved"):
     ctx = _ctx.get()
     row, intent = _load(tx, id, cfg)
     _check(row["digest"] == expected)
@@ -244,6 +244,12 @@ def _approve(tx, id, expected, peer, cfg, automatic):
     _check(row["policy_rev"] == cfg.rev and ctx and ctx.cfg.rev == cfg.rev)
     now = _now()
     action, s = intent["action"], row["s"]
+    if source == "telegram-aktarim":
+        _check(peer is None and not automatic and ctx.mode == "client"
+               and action == "send_msg" and cfg.raw["telegram"]["es_aktarim"], "policy")
+        uid = row["author"]
+    else:
+        uid = peer.uid
     if automatic:
         _check(action != "run_call" and peer.uid == row["author"], "policy")
         check_turn(tx, s, row["thread"], cfg)
@@ -259,14 +265,14 @@ def _approve(tx, id, expected, peer, cfg, automatic):
         state = "queued"
         if action == "send_call":
             tx.execute("UPDATE calls SET state='queued' WHERE s=? AND id=?", (s, id))
-    if not automatic:
+    if not automatic and source != "telegram-aktarim":
         ayar.authorize(peer, "approve", cfg)
     _check(ctx.cfg.rev == cfg.rev)
     _check(tx.execute("""UPDATE drafts SET approver=?,approved=?
-           WHERE s=? AND id=? AND approved IS NULL""", (peer.uid, now, s, id)) == 1)
+           WHERE s=? AND id=? AND approved IS NULL""", (uid, now, s, id)) == 1)
     tx.execute("UPDATE items SET state=? WHERE s=? AND id=?", (state, s, id))
     tx.execute("INSERT INTO audit(s,item_id,uid,action,digest,time,code) VALUES(?,?,?,?,?,?,?)",
-               (s, id, peer.uid, action, expected, now, "auto" if automatic else "approved"))
+               (s, id, uid, action, expected, now, "auto" if automatic else source))
     _event(tx, s, "delivery", id, now, cfg)
     row["state"] = state
     return _view(row, intent)
@@ -275,6 +281,33 @@ def _approve(tx, id, expected, peer, cfg, automatic):
 def approve(tx: Tx, id: Id, digest: str, peer: Peer, cfg: Config) -> Obj:
     ayar.authorize(peer, "approve", cfg)
     return _approve(tx, id, digest, peer, cfg, False)
+
+
+def telegram_reply(tx, parent, text, peer):
+    """İmzalı aktarımda yerel IPC istemcisi yok. Taslağı yerel sahip yönetir."""
+    ctx = current()
+    s, cfg = ctx.delivery.s, ctx.cfg
+    if peer is None:
+        _check(ctx.mode == "client", "policy")
+        author = ayar._roles(cfg.raw)["sahip"]
+    else:
+        ayar.authorize(peer, "telegram.reply", cfg)
+        author = peer.uid
+    msg = _message(tx, s, parent)
+    _check(msg, "unknown_ref")
+    id, now = str(uuid.uuid4()), _now()
+    data = dict(thread=msg["thread"], subject=msg["subject"], text=text, reply_to=parent)
+    validate_data("msg", data)
+    ctx.delivery.check_references(tx, "msg", id, data)
+    tx.execute("""INSERT INTO items(s,id,dir,type,state,thread,created,origin)
+               VALUES(?,?,'out','msg','draft',?,?,'human')""", (s, id, msg["thread"], now))
+    expected = freeze(tx, s, id, "send_msg", data, author, cfg)
+    if peer is None and not cfg.raw["telegram"]["es_aktarim"]:
+        n = tx.one("SELECT n FROM items WHERE s=? AND id=?", (s, id))["n"]
+        _event(tx, s, "approval", id, now, cfg, n=n)
+        return
+    source = "telegram" if peer else "telegram-aktarim"
+    return _approve(tx, id, expected, peer, cfg, False, source)
 
 
 def automatic(tx, id, peer, cfg):

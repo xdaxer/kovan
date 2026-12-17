@@ -18,7 +18,7 @@ MAX_PLAIN = 1572864
 MAX_CHUNK = 2**20
 MAX_CTR = 2**24
 CONTROL = frozenset({"ack", "file.ack", "nack", "error"})
-PERSISTENT = frozenset({"msg", "tool.list", "tool.call", "tool.result",
+PERSISTENT = frozenset({"msg", "relay.msg", "tool.list", "tool.call", "tool.result",
                         "file.offer", "file.chunk", "file.done"})
 
 _KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
@@ -315,6 +315,7 @@ def _control(kind, data):
 
 _DATA_FIELDS = {
     "msg": "thread subject text reply_to",
+    "relay.msg": "reply_to text",
     "tool.list": "rev tools",
     "tool.call": "name rev args thread",
     "tool.result": "call_id status stdout stderr exit ms cut",
@@ -336,10 +337,11 @@ def validate_data(kind: str, data: Obj) -> None:
         _limit(size, 262144)
     if kind == "msg" or data.get("thread") is not None:
         _match(_ID, data["thread"])
-    if kind == "msg":
-        _text(data["subject"], 1, 256, line=True, visible=True)
+    if kind in ("msg", "relay.msg"):
+        if kind == "msg":
+            _text(data["subject"], 1, 256, line=True, visible=True)
         _text(data["text"], 1, 65536, visible=True)
-        if data["reply_to"] is not None:
+        if kind == "relay.msg" or data["reply_to"] is not None:
             _match(_ID, data["reply_to"])
     elif kind == "tool.list":
         _match(_HEX, data["rev"])

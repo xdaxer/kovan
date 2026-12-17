@@ -34,7 +34,7 @@ CREATE TABLE drafts (
 CREATE TABLE outbox (
     s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT,
     seq INTEGER NOT NULL CHECK(seq >= 1), id TEXT NOT NULL,
-    type TEXT NOT NULL CHECK(type IN ('msg','tool.list','tool.call','tool.result',
+    type TEXT NOT NULL CHECK(type IN ('msg','relay.msg','tool.list','tool.call','tool.result',
                                       'file.offer','file.chunk','file.done')),
     body BLOB, sig BLOB NOT NULL, digest TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('queued','sent','acked','rejected')),
@@ -48,7 +48,7 @@ CREATE INDEX outbox_state ON outbox(s,state,seq);
 CREATE TABLE inbox (
     s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT,
     seq INTEGER NOT NULL CHECK(seq >= 1), id TEXT NOT NULL,
-    type TEXT NOT NULL CHECK(type IN ('msg','tool.list','tool.call','tool.result',
+    type TEXT NOT NULL CHECK(type IN ('msg','relay.msg','tool.list','tool.call','tool.result',
                                       'file.offer','file.chunk','file.done')),
     digest TEXT NOT NULL, body BLOB, sig BLOB NOT NULL, receipt BLOB NOT NULL,
     received INTEGER NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('accepted','rejected')),
