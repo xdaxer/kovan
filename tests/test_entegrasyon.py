@@ -17,10 +17,11 @@ from websockets.exceptions import ConnectionClosed
 
 from kovan import ayar, cli, daemon, ipc, isci, kripto, oto, tasima, telegram
 from kovan.protokol import canonical
-from kovan.sozlesme import Clock, Fault, Peer
+from kovan.sozlesme import Clock, Fault, Peer, Record
 from tests.destek import TOOL, temp_root
 from tests.test_ayar import Accounts, EXAMPLE
 from tests.test_tasima import loopback, send
+from tests.test_telegram import CHAT, HTTP, TOKEN
 
 
 def write(path, data):
@@ -127,6 +128,107 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         await self.approve(ctx, draft)
         await until(lambda: one(ctx, "SELECT state FROM items WHERE id=?", draft["id"])["state"] == "acked")
         return draft["id"]
+
+    async def enable_bot(self, ctx, **extra):
+        old = ctx.cfg
+        secret = ctx.root / "etc/kovan/telegram.json"
+        secret.write_bytes(canonical(dict(bot_token=TOKEN, chat_id=CHAT, **extra)))
+        secret.chmod(0o600)
+        if not old.raw["telegram"]["acik"]:
+            self.config[ctx.root]["telegram"]["acik"] = True
+            write(ctx.root / "etc/kovan/ayarlar.json", self.config[ctx.root])
+        signal.raise_signal(signal.SIGHUP)
+        await until(lambda: ctx.cfg is not old and not ctx.fault)
+        return await self.rpc(ctx, "config")
+
+    async def test_peer_message_ack_and_live_config(self):
+        a, b = self.a, self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        cfg = await self.enable_bot(a)
+        self.assertIs(cfg["es_chat_id"], False)
+        await self.message(a)
+        self.assertIsNone(one(a, "SELECT 1 FROM notices"))
+        updated = await self.enable_bot(a, es_chat_id="-76543")
+        self.assertIs(updated["es_chat_id"], True)
+        self.assertEqual(updated["rev"], cfg["rev"])
+        for value in (TOKEN, CHAT, "-76543"):
+            self.assertNotIn(value, cli.render(updated, True))
+
+        # Gönderenin ve alıcının yerel numaraları farklı olsun.
+        await self.rpc(a, "draft.msg", baslik="Taslak", metin="Bekliyor")
+        mid = await self.message(a, "Özel içerik")
+        row = one(a, "SELECT n,receipt FROM items JOIN outbox USING(s,id) WHERE id=?", mid)
+        self.assertNotEqual(row["n"], one(b, "SELECT n FROM items WHERE id=?", mid)["n"])
+        await self.message(b, "Gelen")
+        await until(lambda: one(a, "SELECT count(*) AS n FROM notices WHERE state='sent'")["n"] == 2)
+        a.delivery.confirm(Record(**json.loads(row["receipt"])))
+        self.assertEqual(one(a, "SELECT count(*) AS n FROM notices")["n"], 2)
+        local_n = one(a, "SELECT n FROM items WHERE dir='in'")["n"]
+        self.assertCountEqual([call[2] for call in http.calls], [
+            dict(chat_id="-76543", text=f"Kovan #{row['n']} · mesaj"),
+            dict(chat_id=CHAT, text=f"Kovan #{local_n} · mesaj")])
+        self.assertEqual((await self.rpc(a, "auto.status"))["used"], 0)
+
+    async def test_peer_file_only_after_complete(self):
+        a, b = self.a, self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a, es_chat_id="789")
+        with patch.object(ipc, "SOCKET", a.root / "run/kovan.sock"):
+            draft = await ipc.upload(dict(name="ozel.bin", size=3, kod=False, konu=None,
+                                          otomatik=False), io.BytesIO(b"abc"))
+        receive = b.delivery.receive
+        before_ack = []
+
+        async def observe(record):
+            receipt = await receive(record)
+            before_ack.append((record.body["type"], one(a, "SELECT 1 FROM notices")))
+            return receipt
+
+        with patch.object(b.delivery, "receive", observe):
+            await self.approve(a, draft)
+            await until(lambda: one(a, "SELECT 1 FROM files WHERE state='complete'"))
+        self.assertEqual(before_ack, [("file.offer", None), ("file.chunk", None), ("file.done", None)])
+        await until(lambda: one(a, "SELECT 1 FROM notices WHERE state='sent'"))
+        self.assertEqual([call[2] for call in http.calls],
+                         [dict(chat_id="789", text=f"Kovan #{draft['n']} · dosya")])
+
+    async def test_peer_call_and_result(self):
+        a, b = self.a, self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a, es_chat_id="111")
+        await self.enable_bot(b, es_chat_id="222")
+        await self.rpc(b, "draft.msg", baslik="Taslak", metin="Bekliyor")
+        draft = await self.rpc(a, "draft.call", name="saat", parametre={})
+        with patch.object(isci, "request", side_effect=Fault("closed")):
+            await self.approve(a, draft)
+            await until(lambda: one(b, "SELECT 1 FROM calls WHERE state='closed'"))
+        n = one(b, "SELECT n FROM items WHERE id=?", draft["id"])["n"]
+        await until(lambda: len(http.calls) >= 4)
+        self.assertCountEqual([call[2] for call in http.calls], [
+            dict(chat_id="111", text=f"Kovan #{draft['n']} · araç"),
+            dict(chat_id=CHAT, text=f"Kovan #{n} · araç"),
+            dict(chat_id="222", text=f"Kovan #{n} · sonuç"),
+            dict(chat_id=CHAT, text=f"Kovan #{draft['n']} · sonuç")])
+        self.assertEqual((await self.rpc(b, "auto.status"))["used"], 1)
+
+    async def test_peer_http_failure_and_invalid_reload(self):
+        b = self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        http.status = 403
+        await self.enable_bot(b, es_chat_id="789")
+        draft = await self.rpc(b, "draft.msg", baslik="Konu", metin="Özel", otomatik=True)
+        await until(lambda: one(b, "SELECT 1 FROM notices WHERE state='failed'"))
+        self.assertEqual(one(b, "SELECT state FROM outbox WHERE id=?", draft["id"])["state"], "acked")
+        self.assertEqual((await self.rpc(b, "auto.status"))["used"], 1)
+        secret = b.root / "etc/kovan/telegram.json"
+        secret.write_bytes(canonical(dict(bot_token=TOKEN, chat_id=CHAT, es_chat_id="0")))
+        signal.raise_signal(signal.SIGHUP)
+        await until(lambda: b.fault and not b.connected)
+        cfg = await self.rpc(b, "config")
+        self.assertFalse(cfg["valid"])
+        self.assertEqual(cfg["error"]["field"], "telegram.es_chat_id")
+        with self.assertRaisesRegex(Fault, "config"):
+            await self.rpc(b, "read")
 
     async def test_messages_mark_reply_and_ack_loss(self):
         a, b = self.a, self.b
@@ -247,7 +349,8 @@ print(json.dumps(dict(type="result", subtype="success", is_error=False, result=j
         self.enter(patch.object(oto, "_profile"))
         self.enter(patch.dict(os.environ, PATH=str(b.root)))
         notices = []
-        self.enter(patch.object(telegram, "_post", lambda root, text, deadline: notices.append(text) or "sent"))
+        self.enter(patch.object(telegram, "_post", lambda root, text, deadline, peer:
+                                notices.append(text) or "sent"))
         secret = b.root / "etc/kovan/telegram.json"
         secret.write_bytes(canonical(dict(bot_token="test", chat_id="1")))
         secret.chmod(0o600)
@@ -350,6 +453,8 @@ print(json.dumps(dict(type="result", subtype="success", is_error=False, result=j
 
     async def test_failed_transfer_purge_and_precommit_retry(self):
         a, b = self.a, self.b
+        self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a, es_chat_id="789")
         with patch.object(ipc, "SOCKET", a.root / "run/kovan.sock"):
             draft = await ipc.upload(dict(name="tiny", size=3, kod=False, konu=None, otomatik=False),
                                      io.BytesIO(b"abc"))
@@ -373,6 +478,7 @@ print(json.dumps(dict(type="result", subtype="success", is_error=False, result=j
             await until(lambda: one(a, "SELECT 1 FROM files WHERE state='failed'"))
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0], attempts[1])
+        self.assertIsNone(one(a, "SELECT 1 FROM notices"))
         self.assertEqual(part.read_bytes(), b"bad")
         self.assertEqual((await self.rpc(b, "files"))["items"][0]["state"], "failed")
         await self.rpc(b, "purge", id=fid)

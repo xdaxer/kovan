@@ -138,6 +138,28 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.http.context.verify_mode, ssl.CERT_REQUIRED)
         self.assertEqual(self.http.closed, 1)
 
+    async def test_peer_retry_never_falls_back_to_owner(self):
+        self.store.execute("UPDATE notices SET key='peer:message:one'", ())
+        self.file.write_text(json.dumps(dict(bot_token=TOKEN, chat_id=CHAT, es_chat_id="-123")))
+        self.http.status = 429
+        await telegram._once(self.ctx)
+        self.assertEqual(self.store.state(), ("pending", 1, self.clock.wall_ms() + 5000))
+        self.assertEqual(self.http.calls[0][2], dict(chat_id="-123", text="Kovan #21 · mesaj"))
+        self.file.write_text(json.dumps(dict(bot_token=TOKEN, chat_id=CHAT)))
+        self.clock.advance(5)
+        await telegram._once(self.ctx)
+        self.assertEqual(self.store.state(), ("failed", 2, 0))
+        self.assertEqual(len(self.http.calls), 1)
+
+    async def test_peer_excludes_local_notices(self):
+        self.file.write_text(json.dumps(dict(bot_token=TOKEN, chat_id=CHAT, es_chat_id="123")))
+        for kind in ("approval", "limit", "thread_limit"):
+            self.store.execute("""UPDATE notices SET key='peer:one', kind=?, day='2026-01-01',
+                               state='pending'""", (kind,))
+            await telegram._once(self.ctx)
+            self.assertEqual(self.store.state()[0], "failed")
+        self.assertFalse(self.http.calls)
+
     async def test_limit_from_day(self):
         self.store.execute("UPDATE notices SET kind='limit', item_n=NULL, day='2026-01-01'", ())
         await telegram._once(self.ctx)

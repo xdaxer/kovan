@@ -168,6 +168,29 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Fault):
             self.load()
 
+    def test_peer_chat_validation(self):
+        path = self.path.with_name("telegram.json")
+        self.raw["telegram"]["acik"] = True
+        self.write(self.raw)
+        secret = dict(bot_token="test:token", chat_id="42")
+        path.write_bytes(canonical(secret))
+        path.chmod(0o600)
+        cfg = self.load()
+        self.assertFalse(ayar.has_peer_chat(cfg))
+        for chat in ("123", "-123"):
+            path.write_bytes(canonical(dict(secret, es_chat_id=chat)))
+            updated = self.load()
+            self.assertTrue(ayar.has_peer_chat(updated))
+            self.assertEqual((updated.rev, updated.raw), (cfg.rev, self.raw))
+        for chat in (None, 1, True, "", "0", "-0", "01", "+1", "@chat", "1\n", "١"):
+            path.write_bytes(canonical(dict(secret, es_chat_id=chat)))
+            with self.subTest(chat=chat), self.assertRaises(Fault) as caught:
+                self.load()
+            self.assertEqual(caught.exception.field, "telegram.es_chat_id")
+        path.write_bytes(canonical(dict(secret, es_chat_id="1", extra=True)))
+        with self.assertRaises(Fault):
+            self.load()
+
     def test_unsafe_files(self):
         with patch.object(self.system, "strict", True), self.assertRaises(Fault):
             self.load()

@@ -12,6 +12,7 @@ import socket
 import stat
 import struct
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
@@ -194,13 +195,27 @@ def _validate(raw, *, check_vault=True):
     _check(type(telegram["acik"]) is bool, "telegram.acik")
 
 
+@dataclass(frozen=True)
+class _TelegramConfig(Config):
+    # Sır dosyasından yalnız bu bilgi kalır. raw ve politika özeti değişmez.
+    has_peer_chat: bool
+
+
+def has_peer_chat(cfg: Config | None) -> bool:
+    return isinstance(cfg, _TelegramConfig) and cfg.has_peer_chat
+
+
 def _secret(path):
     doc = read_json(path, "telegram")
-    _fields(doc, "bot_token chat_id", "telegram")
+    _check(doc.keys() in ({"bot_token", "chat_id"}, {"bot_token", "chat_id", "es_chat_id"}),
+           "telegram")
     _check(type(doc["bot_token"]) is str and re.fullmatch(r"[A-Za-z0-9:_-]{1,256}", doc["bot_token"]),
            "telegram.bot_token")
-    _check(type(doc["chat_id"]) is str and re.fullmatch(r"-?[1-9][0-9]*", doc["chat_id"]),
-           "telegram.chat_id")
+    for key in ("chat_id", "es_chat_id"):
+        if key in doc:
+            _check(type(doc[key]) is str and re.fullmatch(r"-?[1-9][0-9]*", doc[key]),
+                   "telegram." + key)
+    return doc
 
 
 def load(root: Path) -> Config:
@@ -220,10 +235,13 @@ def _load(root, *, check_vault):
     raw = read_json(directory / "ayarlar.json", "ayarlar")
     _validate(raw, check_vault=check_vault)
     read_catalog(directory / "araclar.json", raw["otomatik"]["kasa"])
+    rev = hashlib.sha256(canonical(raw)).hexdigest()
     if raw["telegram"]["acik"]:
-        _secret(directory / "telegram.json")
+        cfg = _TelegramConfig(raw, rev, "es_chat_id" in _secret(directory / "telegram.json"))
+    else:
+        cfg = Config(raw, rev)
     _check(before == _stamp(directory), "ayarlar", POLICY)
-    return Config(raw, hashlib.sha256(canonical(raw)).hexdigest())
+    return cfg
 
 
 def _stamp(directory):
