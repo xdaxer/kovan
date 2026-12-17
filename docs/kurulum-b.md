@@ -6,6 +6,13 @@
 
 Komutları aksi belirtilmedikçe root oturumunda, gözden geçirilmiş ve root sahipli dağıtım kopyasının kökünde çalıştır. Dışa TCP 443 erişimini doğrula. nginx, DNS kaydı veya gelen port gerekmez. Her hatada dur. Mevcut ayarların üzerine ilk kurulum yapma.
 
+Ön koşullar (2026-12-17 eki):
+
+- Çekirdekte Landlock açık olmalı (araç işçisi ABI 3+ ister): `grep -q landlock /sys/kernel/security/lsm && echo ok`. Yoksa araç paylaşımı çalışmaz, mesaj ve dosya çalışır.
+- Kaynak: `git clone https://github.com/xdaxer/kovan.git /opt/kovan/src` (root sahipli kopya; komutları bu dizinde çalıştır).
+- Hizmet hesabı `kovand` adındadır. Makinede eski bir `kovan` hesabı varsa (ör. git kovanı kapısı) ona dokunma; çakışma yoktur.
+- Kurulumdan sonra isteğe bağlı canlı yol testi: A tarafı kendi kovand'ını kısa süre durdurup `KOVAN_CANLI_URL=wss://kovan.daxer.dev/ws python -m unittest tests.canli` çalıştırabilir; B için gerekmez.
+
 ```sh
 python3 --version
 python3 -m venv --help
