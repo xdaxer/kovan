@@ -1,0 +1,23 @@
+[Unit]
+Description=Kovan automatic reply runner
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/kovan/oto/empty
+ExecStart=/opt/kovan/venv/bin/kovan-oto
+Environment=PATH=%h/.local/bin:/opt/kovan/venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateUsers=yes
+ReadOnlyPaths=-%h/Documents/ventaOS
+UMask=0077
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

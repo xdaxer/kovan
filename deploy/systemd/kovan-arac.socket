@@ -1,0 +1,14 @@
+[Unit]
+Description=Kovan tool worker socket
+
+[Socket]
+ListenStream=/run/kovan-arac.sock
+SocketUser=root
+SocketGroup=kovan
+SocketMode=0660
+Accept=no
+RemoveOnStop=yes
+Service=kovan-arac.service
+
+[Install]
+WantedBy=sockets.target

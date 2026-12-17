@@ -1,0 +1,33 @@
+[Unit]
+Description=Kovan unprivileged tool worker
+Requires=kovan-arac.socket
+After=kovan-arac.socket
+
+[Service]
+Type=simple
+User=kovan-arac
+Group=kovan-arac
+SupplementaryGroups=kovan-katalog
+WorkingDirectory=/var/empty/kovan-arac
+ExecStart=/opt/kovan/venv/bin/kovan-arac
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=5
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/var/lib/kovan /etc/kovan/ayarlar.json -/etc/kovan/telegram.json
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=256M
+TasksMax=16
+LimitCORE=0
+Environment=PYTHONDONTWRITEBYTECODE=1

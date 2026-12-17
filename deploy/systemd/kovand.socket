@@ -1,0 +1,14 @@
+[Unit]
+Description=Kovan local API socket
+
+[Socket]
+ListenStream=/run/kovan.sock
+SocketUser=root
+SocketGroup=kovan-istemci
+SocketMode=0660
+Accept=no
+RemoveOnStop=yes
+Service=kovand.service
+
+[Install]
+WantedBy=sockets.target

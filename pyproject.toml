@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kovan"
+version = "1.0.0"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = ["websockets>=16,<17", "cryptography>=46,<52"]
+
+[project.scripts]
+kovan = "kovan.cli:main"
+kovand = "kovan.daemon:main"
+kovan-arac = "kovan.isci:main"
+kovan-oto = "kovan.oto:main"
+
+[tool.setuptools]
+packages = ["kovan"]
+
+[tool.setuptools.package-data]
+kovan = ["sema.sql"]
