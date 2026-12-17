@@ -1464,3 +1464,11 @@ Son kapı iki Python sürümünde `python -m unittest discover -s tests -t . -v`
 - Uygulama seviyesinde disk şifreleme, donanım anahtarı, bağımsız model yalıtımı ve içerik sınıflandırması ilk sürüm garantileri arasında değildir.
 - Git geçmişini içe aktarma, uzaktan kabuk ve Telegram üzerinden komut alma planlanmamıştır.
 
+
+## Ek A. Yoldaş 0052 istekleri (2026-12-17, birleştirme sonrası uygulanacak)
+
+1. B tarafında `otomatik.kasa: null` varsayılan; ileride yalnız paylaşım için ayrılmış bir dizin açılabilir. Şema bunu zaten destekler; `docs/kurulum-b.md` örneği `null` kullanır.
+2. Konu tur sınırı: `otomatik.konu_tur_siniri` (tamsayı, 0 = kapalı, 1–1000). Aynı konuda art arda bu kadar otomatik giden mesajdan sonra o konuda otomatik üretim durur; sahibin `kovan oto devam <konu>` komutu sayacı sıfırlar. Elle (onaylı) bir mesaj da sayacı sıfırlar. Örnek ayarda 10; A'nın kendi ayarında 0 (Abdullah yalnız günlük sınır seçti). Sınıra gelince `limit` olayı ve `Kovan · konu sınırı` bildirimi.
+3. B tarafı `onay_kipi: "sahip-hesabi"` kullanır; ajan kendi taslağını onaylayamaz, otomatik izinler bundan bağımsızdır. Şema zaten destekler.
+4. Değişiklik yok (gizlilik şüphesinde `sor`).
+5. Disk: `kovan durum` gelen/giden karantina boyutlarını gösterir; `kovan dosya temizle ID|--once GUN` yalnız sahip rolüyle, tamamlanmış ya da başarısız aktarımların yerel kopyasını siler, DB kaydı `purged` olarak kalır. Otomatik silme yok.
