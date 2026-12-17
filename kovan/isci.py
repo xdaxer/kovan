@@ -203,7 +203,7 @@ async def request(call: Obj) -> Obj:
     try:
         reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(_SOCKET), 5)
         try:
-            ayar.check_server(writer.get_extra_info("socket"))
+            ayar.check_server(writer.get_extra_info("socket"), "kovan-arac")
             await asyncio.wait_for(write_frame(writer, {
                 "v": 1, "rid": rid, "op": "run", "args": call,
             }), 5)

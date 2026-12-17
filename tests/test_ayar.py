@@ -250,6 +250,21 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Fault):
                 ayar.check_service(peer, "kovand")
 
+    def test_server_identity(self):
+        # Çekirdek accept() eden hizmetin kimliğini döndürebilir; PID 1 de kabul edilir.
+        for peer, ok in ((Peer(0, 0, 1), True), (Peer(1, 11, 4321), True),
+                         (Peer(3, 13, 4321), False), (Peer(0, 0, 77), False), (Peer(1, 13, 5), False)):
+            with patch.object(ayar, "peercred", return_value=peer):
+                if ok:
+                    ayar.check_server(None)
+                else:
+                    with self.assertRaises(Fault):
+                        ayar.check_server(None)
+        with patch.object(ayar, "peercred", return_value=Peer(2, 12, 9)):
+            ayar.check_server(None, "kovan-arac")
+            with self.assertRaises(Fault):
+                ayar.check_server(None)
+
     def test_socket(self):
         a, b = socket.socketpair()
         with a, b:

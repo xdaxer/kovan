@@ -334,9 +334,21 @@ def activation(path: Path, group: str, fd: int = 3) -> socket.socket:
         raise Fault(AUTH, "fd") from None
 
 
-def check_server(sock: socket.socket) -> None:
-    # SO_PEERCRED bağlı sokette listen() yapan PID 1'i verir.
-    _check(peercred(sock) == Peer(0, 0, 1), "peer", AUTH)
+def check_server(sock: socket.socket, name: str = SERVICE_USER) -> None:
+    """Bağlanılan soketin karşısında beklenen hizmet olmalı.
+
+    systemd soket etkinleştirmesinde SO_PEERCRED bazı çekirdeklerde listen()
+    yapan PID 1'i (root), bazılarında accept() eden hizmet sürecini verir.
+    İkisi de kabul edilir; başka her kimlik reddedilir.
+    """
+    peer = peercred(sock)
+    if peer == Peer(0, 0, 1):
+        return
+    try:
+        user = SYSTEM.by_name(name)
+    except (KeyError, OSError):
+        raise Fault(AUTH, "peer") from None
+    _check(peer.uid != 0 and (peer.uid, peer.gid) == (user.pw_uid, user.pw_gid), "peer", AUTH)
 
 
 def check_service(peer: Peer, name: str) -> None:
