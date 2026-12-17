@@ -34,7 +34,7 @@ class Canli(_te.Pair):
         self.enter = enter
         a, b = enter(temp_root()), enter(temp_root())
         enter(patch.object(ayar, "SYSTEM", Accounts()))
-        enter(patch.object(ayar, "check_server", lambda sock: None))
+        enter(patch.object(ayar, "check_server", lambda sock, name=None: None))
         enter(patch.object(ayar, "peercred", return_value=Peer(3, 13, 1)))
         enter(patch.object(tasima, "_BACKOFF", (0.5,)))
         self.sessions = []

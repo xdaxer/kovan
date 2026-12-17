@@ -49,7 +49,7 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         self.enter = enter
         a, b = enter(temp_root()), enter(temp_root())
         enter(patch.object(ayar, "SYSTEM", Accounts()))
-        enter(patch.object(ayar, "check_server", lambda sock: None))
+        enter(patch.object(ayar, "check_server", lambda sock, name=None: None))
         enter(patch.object(ayar, "peercred", return_value=Peer(3, 13, 1)))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
