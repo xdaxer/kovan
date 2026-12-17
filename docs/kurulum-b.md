@@ -26,7 +26,7 @@ usermod -aG kovan-katalog kovan-arac
 usermod -aG kovan-istemci AJAN
 ```
 
-Ayrı koşucuyu da `kovan-istemci` grubuna ekle. Sıkı onay kullanıyorsan SAHIP yerine ajandan ve koşucudan farklı mevcut insan hesabını yaz. Ajanı sahip grubuna ekleme.
+Ayrı koşucuyu da `kovan-istemci` grubuna ekle. SAHIP yerine ajandan ve koşucudan farklı mevcut insan hesabını yaz. Ajanı sahip grubuna ekleme.
 
 ```sh
 usermod -aG kovan-istemci,kovan-sahip SAHIP
@@ -62,8 +62,18 @@ systemctl cat kovand.service
 
 ## 3. Yerel ayarları tamamla
 
-`/etc/kovan/ayarlar.json` içinde `ad` değerini `Yoldaş`, `es.ad` değerini `Venta` yap. `yerel.ajan`, `yerel.sahip` ve `yerel.kosucu` alanlarına mevcut yerel hesapları yaz. Kasa yoksa `otomatik.kasa` değerini JSON `null` yap. Koşucu kullanılacaksa `/opt/kovan/oto/system.txt` ilk cümlesindeki adı Yoldaş olarak değiştir, diğer metni koru.
-`es.url` her iki uçta `wss://kovan.daxer.dev/ws` kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. Ayrı sahipte `onay_kipi` için `sahip-hesabi`, aksi durumda aynı ajan ve sahip hesabıyla `ayni-hesap` seç.
+`/etc/kovan/ayarlar.json` içinde `ad` değerini `Yoldaş`, `es.ad` değerini `Venta` yap. `yerel.ajan`, `yerel.sahip` ve `yerel.kosucu` alanlarına mevcut yerel hesapları yaz. Başlangıçta kasayı kapalı tut. Koşucu kullanılacaksa `/opt/kovan/oto/system.txt` ilk cümlesindeki adı Yoldaş olarak değiştir, diğer metni koru.
+`es.url` her iki uçta `wss://kovan.daxer.dev/ws` kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. B için ayrı sahip hesabı kullan. Aşağıdaki alanları örnek ayara işle, diğer alanları koru.
+
+```json
+{
+  "onay_kipi": "sahip-hesabi",
+  "otomatik": {
+    "kasa": null,
+    "konu_tur_siniri": 10
+  }
+}
+```
 
 Telegram isteğe bağlıdır. Yalnız bu uca ait `bot_token` ve `chat_id` dizgelerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine yaz (kovan:kovan 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
 

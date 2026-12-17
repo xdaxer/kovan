@@ -20,6 +20,8 @@ _TIMEOUT = 5
 def format_notice(kind: str, n: int, limit: int | None) -> str:
     if type(kind) is not str or type(n) is not int or not 0 < n < 2**63:
         raise Fault(SCHEMA)
+    if kind == "thread_limit" and limit is None:
+        return "Kovan · konu sınırı"
     if kind == "limit" and type(limit) is int and 1 <= limit <= 100000:
         return f"Kovan · sınır {n}/{limit}"
     if kind in _LABELS and limit is None:

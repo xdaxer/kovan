@@ -23,6 +23,7 @@
   "otomatik": {
     "acik": false,
     "gunluk_sinir": 100,
+    "konu_tur_siniri": 10,
     "model": "opus",
     "kasa": "/home/daxer/Documents/ventaOS",
     "izinler": {

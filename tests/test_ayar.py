@@ -71,7 +71,12 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
 
     def test_example_and_revision(self):
         block = EXAMPLE.with_name("TASARIM.md").read_bytes().split(b"### 7.1 ")[1]
-        self.assertEqual(EXAMPLE.read_bytes(), block.split(b"```json\n")[1].split(b"```")[0])
+        original = block.split(b"```json\n")[1].split(b"```")[0]
+        # Ek A.2, bölüm 7.1 örneğine tam bir satır ekler.
+        marker = b'    "gunluk_sinir": 100,\n'
+        self.assertEqual(original.count(marker), 1)
+        self.assertEqual(EXAMPLE.read_bytes(), original.replace(
+            marker, marker + b'    "konu_tur_siniri": 10,\n'))
         cfg = self.load()
         self.assertEqual(cfg, Config(self.raw, hashlib.sha256(canonical(self.raw)).hexdigest()))
         self.assertIsNone(ayar.remote(cfg.raw["es"]))
@@ -92,6 +97,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
             "yerel.ajan": ["root", "kovan", "kovan-arac", "missing", 1, "owner"],
             "onay_kipi": ["sahip-hesabi", "yanlis"], "otomatik.acik": [1, True],
             "otomatik.gunluk_sinir": [0, 100001, True], "otomatik.izinler.kod": [0, "false"],
+            "otomatik.konu_tur_siniri": [-1, 1001, True, None],
             "otomatik.model": ["", "-x", "ç", "a"*81, "x/y"], "telegram.acik": [0],
             "dosya.azami_mib": [0, 4097], "dosya.parca_kib": [32, 96, 2048],
             "dosya.bosluk_mib": [63, 65537], "otomatik.kasa": ["", "/", "a", "/../", 1],

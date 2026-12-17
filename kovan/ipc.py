@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import os
 import re
+import socket
 import stat
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -23,6 +24,7 @@ FIELDS = {
     "draft.file": "name size kod konu otomatik", "preview": "id", "approve": "id ozet",
     "cancel": "id", "tools": "karsi", "files": "sonra adet", "fetch": "id",
     "config": "", "validate": "", "public": "", "watch": "sonra bir bekle",
+    "purge": "id once", "auto.resume": "id",
     "auto.status": "", "admin.rev": "", "job.take": "",
     "job.finish": "trigger_id lease policy_rev action", "job.fail": "trigger_id lease code",
 }
@@ -51,7 +53,12 @@ def validate(op, args):
     _require(type(op) is str and op in FIELDS and type(args) is dict)
     keys = set(FIELDS[op].split())
     required = keys if op == "draft.file" else keys - OPTIONAL
-    _require(required <= args.keys() <= keys)
+    if op == "purge":
+        _require(args.keys() in ({"id"}, {"once"}))
+        if "once" in args:
+            _require(_int(args["once"], 1, MAX_INT // 86400000), "once")
+    else:
+        _require(required <= args.keys() <= keys)
     for key, value in args.items():
         if key in ("konu", "yanit", "id"):
             _require(_uuid(value) or _int(value, 1) or (key != "id" and value is None), key)
@@ -239,6 +246,8 @@ async def _events(ctx, peer, args, rid, reader, writer):
             "SELECT coalesce(max(n),0) AS n FROM events", ())["n"])
     await _send(writer, _reply(rid, {}))
     while not reader.at_eof() and not ctx.stop.is_set():
+        if getattr(ctx, "fault", None):
+            raise Fault("config")
         authorize(peer, "watch", ctx.cfg)
         rows = ctx.store.query("events", {"after": after})["items"]
         for row in rows:
@@ -264,6 +273,8 @@ async def _check_file(ctx, id):
 async def _handle(ctx, peer, op, args, reader, writer, rid):
     from .ayar import authorize
     from .uygulama import dispatch
+    if getattr(ctx, "fault", None) and op not in ("status", "config", "validate"):
+        raise Fault("config", ctx.fault.field)
     authorize(peer, op, ctx.cfg)
     if args.get("otomatik"):
         ayar.authorize_auto(peer, op, ctx.cfg)
@@ -349,7 +360,19 @@ async def _serve(ctx, reader, writer):
 
 
 async def listen(ctx: Context, fd: int) -> None:
-    sock = ayar.activation(ctx.root / "run/kovan.sock", "kovan-istemci", fd)
+    path = ctx.root / "run/kovan.sock"
+    direct = fd == -1 and ctx.root != Path("/")
+    if direct:
+        sock = socket.socket(socket.AF_UNIX)
+        try:
+            sock.bind(str(path))
+            path.chmod(0o660)
+            sock.listen()
+        except BaseException:
+            sock.close()
+            raise
+    else:
+        sock = ayar.activation(path, "kovan-istemci", fd)
     tasks = set()
     def start(reader, writer):
         task = asyncio.create_task(_serve(ctx, reader, writer))
@@ -360,6 +383,8 @@ async def listen(ctx: Context, fd: int) -> None:
             await ctx.stop.wait()
     finally:
         sock.close()
+        if direct:
+            path.unlink(missing_ok=True)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

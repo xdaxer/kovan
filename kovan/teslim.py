@@ -111,11 +111,14 @@ class Delivery:
         if ((body["type"] in CONTROL) != control or body["stream"] != self.s or
                 body["src"] != self.peer.kid or body["dst"] != self.me.kid):
             raise Fault("auth")
-        kripto._verify(self.peer, record.sig, kripto._domain("record") + canonical(body))
+        kripto.verify_record(self.peer, record)
         if len(_pack(record)) > MAX_PLAIN:
             raise Fault("too_large")
         if control:
             validate_data(body["type"], body["data"])
+
+    def check_references(self, tx, kind, id, data):
+        _references(tx, self.s, kind, id, data)
 
     def enqueue(self, tx: Tx, kind: str, id: Id, data: Obj) -> Record:
         seq = self._active(tx)["tx_next"]

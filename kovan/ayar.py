@@ -120,7 +120,7 @@ def remote(es: Obj) -> Remote | None:
     if all(value == "" for value in keys.values()):
         return None
     try:
-        kid = kripto._kid(unb64(keys["ed_public"], 32), unb64(keys["x_public"], 32))
+        kid = kripto.kid(unb64(keys["ed_public"], 32), unb64(keys["x_public"], 32))
         return kripto.pin(dict(keys, v=1, kid=kid), keys["ed_fp"], keys["x_fp"])
     except Fault as exc:
         raise Fault(exc.code, "es") from None
@@ -144,7 +144,7 @@ def _url(value):
         raise Fault(SCHEMA, "es.url") from None
 
 
-def _validate(raw):
+def _validate(raw, *, check_vault=True):
     _fields(raw, "surum ad dinle es yerel onay_kipi otomatik dosya telegram", "ayarlar")
     _range(raw["surum"], 1, 1, "surum")
     listen, es = raw["dinle"], raw["es"]
@@ -162,10 +162,11 @@ def _validate(raw):
     _roles(raw)
 
     auto, files, telegram = raw["otomatik"], raw["dosya"], raw["telegram"]
-    _fields(auto, "acik gunluk_sinir model kasa izinler", "otomatik")
+    _fields(auto, "acik gunluk_sinir konu_tur_siniri model kasa izinler", "otomatik")
     _check(type(auto["acik"]) is bool, "otomatik.acik")
     _check(peer is not None or not auto["acik"], "otomatik.acik", POLICY)
     _range(auto["gunluk_sinir"], 1, 100000, "otomatik.gunluk_sinir")
+    _range(auto["konu_tur_siniri"], 0, 1000, "otomatik.konu_tur_siniri")
     _check(type(auto["model"]) is str and
            re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", auto["model"]), "otomatik.model")
     perms = auto["izinler"]
@@ -175,11 +176,13 @@ def _validate(raw):
     vault = auto["kasa"]
     if vault is not None:
         _check(type(vault) is str and vault.startswith("/") and not vault.startswith("//")
+               and "\0" not in vault and ".." not in Path(vault).parts
                and Path(vault) != Path("/"), "otomatik.kasa")
-        try:
-            check_path(Path(vault), trusted=False)
-        except (OSError, ValueError, Fault):
-            raise Fault(POLICY, "otomatik.kasa") from None
+        if check_vault:
+            try:
+                check_path(Path(vault), trusted=False)
+            except (OSError, ValueError, Fault):
+                raise Fault(POLICY, "otomatik.kasa") from None
 
     _fields(files, "azami_mib parca_kib bosluk_mib", "dosya")
     _range(files["azami_mib"], 1, 4096, "dosya.azami_mib")
@@ -200,12 +203,21 @@ def _secret(path):
 
 
 def load(root: Path) -> Config:
+    return _load(root, check_vault=True)
+
+
+def service_config(root: Path) -> Config:
+    # ProtectHome altında kasa görünmez. Koşucu gerçek yolu ayrıca sınar.
+    return _load(root, check_vault=False)
+
+
+def _load(root, *, check_vault):
     from .araclar import read_catalog
 
     directory = root / "etc/kovan"
     before = _stamp(directory)
     raw = read_json(directory / "ayarlar.json", "ayarlar")
-    _validate(raw)
+    _validate(raw, check_vault=check_vault)
     read_catalog(directory / "araclar.json", raw["otomatik"]["kasa"])
     if raw["telegram"]["acik"]:
         _secret(directory / "telegram.json")
@@ -224,6 +236,14 @@ def _stamp(directory):
     return values
 
 
+_watchers = set()
+
+
+def _reload():
+    for event in _watchers:
+        event.set()
+
+
 async def watch(root: Path, apply: Callable) -> None:
     """Başlangıçta ve değişimde apply(Config), güvenli durumda apply(Fault).
 
@@ -232,20 +252,23 @@ async def watch(root: Path, apply: Callable) -> None:
     """
     loop = asyncio.get_running_loop()
     hup = asyncio.Event()
-    loop.add_signal_handler(signal.SIGHUP, hup.set)
+    if not _watchers:
+        loop.add_signal_handler(signal.SIGHUP, _reload)
+    _watchers.add(hup)
     previous = pinned = None
     directory = root / "etc/kovan"
     try:
         while True:
             stamp = _stamp(directory)
             if hup.is_set() or stamp != previous:
+                if hup.is_set() and hasattr(apply, "on_hup"):
+                    apply.on_hup()
                 hup.clear()
                 try:
-                    cfg = load(root)
+                    cfg = service_config(root)
                     identity = tuple(cfg.raw["es"][key] for key in _KEYS)
                     _check(pinned is None or pinned == identity, "es", AUTH)
                     _check(stamp == _stamp(directory), "ayarlar", POLICY)
-                    pinned = identity
                     state = cfg
                     previous = stamp
                 except Fault as exc:
@@ -253,13 +276,20 @@ async def watch(root: Path, apply: Callable) -> None:
                     previous = None
                 result = apply(state)
                 if inspect.isawaitable(result):
-                    await result
+                    result = await result
+                # Daemon DB akışını da doğrulamadan hatalı adayı sabitleme.
+                if result is False:
+                    previous = None
+                elif isinstance(state, Config):
+                    pinned = identity
             try:
                 await asyncio.wait_for(hup.wait(), 2)
             except asyncio.TimeoutError:
                 pass
     finally:
-        loop.remove_signal_handler(signal.SIGHUP)
+        _watchers.discard(hup)
+        if not _watchers:
+            loop.remove_signal_handler(signal.SIGHUP)
 
 
 def peercred(sock: socket.socket) -> Peer:
@@ -323,6 +353,8 @@ def authorize(peer: Peer, op: str, cfg: Config) -> None:
         _check(peer.uid == peer.gid == 0, "peer", AUTH)
         return
     raw = cfg.raw
+    if not raw:
+        raise Fault(POLICY, "ayarlar")
     roles = _roles(raw)
     try:
         user = SYSTEM.by_uid(peer.uid)
@@ -340,7 +372,7 @@ def authorize(peer: Peer, op: str, cfg: Config) -> None:
             "cancel", "files", "config", "validate", "public",
         ):
             return
-        if "sahip" in active and op in ("approve", "fetch"):
+        if "sahip" in active and op in ("approve", "fetch", "purge", "auto.resume"):
             if raw["onay_kipi"] == "ayni-hesap" or SYSTEM.gid("kovan-sahip") in groups:
                 return
     except (KeyError, OSError, ValueError, OverflowError):

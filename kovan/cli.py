@@ -166,6 +166,9 @@ def _parser():
         cmd.add_argument("--sonra", type=_number, default=0)
         cmd.add_argument("--adet", type=_number, default=20)
     add(files, "al", "fetch", "id", "hedef")
+    purge = add(files, "temizle", "purge").add_mutually_exclusive_group(required=True)
+    purge.add_argument("id", type=_id, nargs="?")
+    purge.add_argument("--once", type=_number, metavar="GUN")
     config = group("ayar")
     add(config, "goster", "config")
     add(config, "dogrula", "validate").add_argument("--dosya")
@@ -182,6 +185,7 @@ def _parser():
     listen.add_argument("--bekle", type=_number)
     auto = group("oto")
     add(auto, "durum", "auto.status")
+    add(auto, "devam", "auto.resume", "id")
     add(auto, "ac", "enable")
     add(auto, "kapat", "disable")
     return root
@@ -250,6 +254,8 @@ async def _execute(op, args, json_mode):
     def output(data):
         print(render(data, json_mode), flush=True)
 
+    if op == "purge":
+        args = {k: v for k, v in args.items() if v is not None}
     if op == "draft.msg":
         if args.pop("stdin"):
             args["metin"] = _stdin(65536).decode()
@@ -282,7 +288,7 @@ async def _execute(op, args, json_mode):
         data = await ipc.call(op, args)
     output(data)
     if op == "read" and not args["isaretleme"]:
-        items = [{"n": i["n"], "version": i["version"]} for i in data["items"] if i["dir"] == "in"]
+        items = [{"n": i["n"], "version": i["version"]} for i in data["items"] if i["dir"] == "in" or i.get("state") == "completed"]
         if items:
             try:
                 await ipc.call("mark", {"items": items})
@@ -293,9 +299,21 @@ async def _execute(op, args, json_mode):
                 raise
 
 
+def read_identity(root):
+    from .depo import directory
+    with directory(root, "keys") as parent:
+        fd = os.open("kimlik.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+                raise Fault("auth")
+            return kripto.identity_from_bytes(source.read(65537))
+
+
 def _offline(root, op, args):
     """Yalnız kalıcı olarak kovan hesabına geçtikten sonra."""
-    from .depo import Store, directory
+    from .depo import Store
     path = root / "var/lib/kovan/keys/kimlik.json"
     clock = Clock()
     if op == "generate":
@@ -314,14 +332,7 @@ def _offline(root, op, args):
             store.close()
         return kripto.public(me)
 
-    with directory(root, "keys") as parent:
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        with os.fdopen(fd, "rb") as source:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
-                raise Fault("auth")
-            me = kripto.identity_from_bytes(source.read(65537))
+    me = read_identity(root)
     if op == "public":
         return kripto.public(me)
     store = Store.open(root, clock)

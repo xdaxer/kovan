@@ -106,6 +106,15 @@ def _verify(peer, sig, message):
         raise Fault(AUTH) from None
 
 
+domain = _domain
+kid = _kid
+verify = _verify
+
+
+def verify_record(peer: Remote, record: Record) -> None:
+    verify(peer, record.sig, domain("record") + canonical(record.body))
+
+
 def _traffic(transcript, sender, receiver, shared):
     info = _domain("traffic") + canonical([sender, receiver])
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=transcript, info=info).derive(shared)

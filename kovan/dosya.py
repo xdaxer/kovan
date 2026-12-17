@@ -333,6 +333,10 @@ def recover(store):
                 if row["dir"] != direction:
                     continue
                 fid, state = _id(row["id"]), row["state"]
+                if state == "purged":
+                    # Sahip kararı COMMIT edilmiş, unlink öncesinde kesilmiş olabilir.
+                    _unlink_copy(parent, fid, direction)
+                    continue
                 if direction == "out":
                     known.add(fid)
                     if state not in ("failed", "complete"):
@@ -400,3 +404,34 @@ def acknowledge(tx, stream, fid, data, rejected, now):
                          (state, data.get("next"), now, stream, fid, data["ref"]["id"]))
     if changed != 1:
         raise Fault("desync")
+
+
+def usage(root):
+    sizes = {}
+    try:
+        for name in ("gelen", "giden"):
+            with directory(root, name) as parent:
+                with os.scandir(parent) as entries:
+                    sizes[name] = sum(entry.stat(follow_symlinks=False).st_size
+                                      for entry in entries if entry.is_file(follow_symlinks=False))
+        return sizes
+    except OSError:
+        raise Fault("storage") from None
+
+
+def _unlink_copy(parent, fid, direction):
+    names = (fid,) if direction == "out" else (fid + ".part", fid + ".bin")
+    for name in names:
+        if _exists(parent, name):
+            with _file(parent, name):
+                os.unlink(name, dir_fd=parent)
+            os.fsync(parent)
+
+
+def purge_copy(root, row):
+    """Yalnız DB'de sahip kararı kalıcılaştıktan sonra çağrılır."""
+    try:
+        with directory(root, "giden" if row["dir"] == "out" else "gelen") as parent:
+            _unlink_copy(parent, _id(row["id"]), row["dir"])
+    except OSError:
+        raise Fault("storage") from None

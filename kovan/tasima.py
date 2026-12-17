@@ -146,10 +146,10 @@ class _Flow:
         self.pending = None
         self.deadline = None
 
-    async def receive(self, record):
+    async def _finish_disk(self, operation):
         # Teslim disk işini bir iş parçacığında sürdürebilir. Durdururken
         # işlemin sonucunu bekle, kapanan oturumda yeni ACK yazma.
-        task = asyncio.create_task(self.ctx.delivery.receive(record))
+        task = asyncio.create_task(operation)
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -169,14 +169,17 @@ class _Flow:
                 current = self.pending is not None and body["data"].get("ref") == self.pending
                 if body["type"] == "nack" and body["data"]["code"] in TEMPORARY and not current:
                     raise Fault(POLICY)
-                self.ctx.delivery.confirm(record)
+                if body["type"] == "file.ack":
+                    await self._finish_disk(asyncio.to_thread(self.ctx.delivery.confirm, record))
+                else:
+                    self.ctx.delivery.confirm(record)
                 if _ends(body):
                     raise Fault(CLOSED)
                 # Eski bir makbuz uçuşta olan yeni kaydı serbest bırakmaz.
                 if current:
                     self.pending = self.deadline = None
             else:
-                reply = await self.receive(record)
+                reply = await self._finish_disk(self.ctx.delivery.receive(record))
                 await self.controls.put(reply)
                 if _ends(reply.body):
                     self.ctx.wake.set()
@@ -188,22 +191,26 @@ class _Flow:
 
     async def write(self):
         ctx = self.ctx
+        ready = None
         while not ctx.stop.is_set():
             ctx.wake.clear()
             now = ctx.clock.monotonic()
             if self.deadline is not None and now >= self.deadline:
                 raise Fault(TIMEOUT)
+            if ready is None and self.pending is None and self.controls.empty():
+                ready = await self._finish_disk(asyncio.to_thread(ctx.delivery.next_record))
+            # Disk beklerken gelen makbuz da hazır veriden önce gider.
             control = not self.controls.empty()
             if control:
                 record = self.controls.get_nowait()
-            elif self.pending is None:
-                record = ctx.delivery.next_record()
             else:
-                record = None
+                record, ready = ready, None
             if record is None:
                 delay = None if self.deadline is None else self.deadline - now
                 await asyncio.wait_for(ctx.wake.wait(), delay)
                 continue
+            if getattr(ctx, "fault", None) or ctx.stop.is_set():
+                return
             if not control:
                 self.pending = reference(record.body)
                 self.deadline = ctx.clock.monotonic() + _RECEIPT
@@ -244,10 +251,12 @@ async def _exchange(ws, ctx, role, gate=None):
         session = await asyncio.wait_for(_handshake(ws, ctx, role, gate), _HANDSHAKE)
         start = ctx.clock.monotonic()
         flow = _Flow(ws, ctx, session)
+        ctx.connected = True
         try:
             await _first(flow.read(), flow.write(), _pings(ws), ctx.stop.wait(),
                          timeout=_SESSION)
         finally:
+            ctx.connected = False
             session.closed = True
             healthy = ctx.clock.monotonic() - start >= 60
         if ctx.stop.is_set():

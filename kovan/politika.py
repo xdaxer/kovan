@@ -37,6 +37,13 @@ def _now():
     return (ctx.clock if ctx else Clock()).wall_ms()
 
 
+def current() -> Context:
+    ctx = _ctx.get()
+    if ctx is None:
+        raise Fault("internal")
+    return ctx
+
+
 def _check(ok, code="conflict"):
     if not ok:
         raise Fault(code)
@@ -198,6 +205,31 @@ def preview(tx: Tx, id: Id, cfg: Config) -> Obj:
     return _view(row, intent)
 
 
+def check_turn(tx, s, thread, cfg):
+    limit = cfg.raw["otomatik"].get("konu_tur_siniri", 0)
+    if limit and thread and tx.one(
+            "SELECT 1 FROM items WHERE s=? AND id=? AND auto_turns>=?", (s, thread, limit)):
+        raise Fault("policy", "konu_tur_siniri")
+
+
+def _turn(tx, row, automatic, cfg, now):
+    s, thread = row["s"], row["thread"]
+    tx.execute("""UPDATE items SET auto_turns=CASE WHEN ? THEN auto_turns+1 ELSE 0 END
+                  WHERE s=? AND id=?""", (automatic, s, thread))
+    limit = cfg.raw["otomatik"].get("konu_tur_siniri", 0)
+    if not limit or not tx.one("SELECT 1 FROM items WHERE s=? AND id=? AND auto_turns=?",
+                               (s, thread, limit)):
+        return
+    _event(tx, s, "limit", thread, now, cfg)
+    if cfg.raw["telegram"]["acik"]:
+        tx.execute("""INSERT INTO notices(key,kind,item_n,state,tries,retry_at)
+                   VALUES(?,'thread_limit',?,'pending',0,?)""",
+                   ("thread_limit:" + row["id"], row["n"], now))
+    tx.execute("""UPDATE auto_jobs SET state='skipped',reason='thread_limit'
+               WHERE s=? AND state='pending' AND trigger_id IN
+               (SELECT id FROM items WHERE s=? AND thread=?)""", (s, s, thread))
+
+
 def _approve(tx, id, expected, peer, cfg, automatic):
     ctx = _ctx.get()
     row, intent = _load(tx, id, cfg)
@@ -209,6 +241,7 @@ def _approve(tx, id, expected, peer, cfg, automatic):
     action, s = intent["action"], row["s"]
     if automatic:
         _check(action != "run_call" and peer.uid == row["author"], "policy")
+        check_turn(tx, s, row["thread"], cfg)
         debit(tx, id, action, cfg, now)
     if action == "run_call":
         _check(tx.execute("""UPDATE calls SET state='ready',decision_uid=?
@@ -216,6 +249,8 @@ def _approve(tx, id, expected, peer, cfg, automatic):
         state = "ready"
     else:
         ctx.delivery.enqueue(tx, row["type"], id, intent["data"])
+        if action == "send_msg":
+            _turn(tx, row, automatic, cfg, now)
         state = "queued"
         if action == "send_call":
             tx.execute("UPDATE calls SET state='queued' WHERE s=? AND id=?", (s, id))
@@ -257,9 +292,10 @@ def schedule(tx, body, cfg, now):
         return
     s, id = body["stream"], body["id"]
     try:
+        check_turn(tx, s, body["data"]["thread"], cfg)
         state = budget(tx, cfg, now)
     except Fault as exc:
-        if exc.field == "clock":
+        if exc.field in ("clock", "konu_tur_siniri"):
             return
         raise
     if state["used"] < state["limit"] and tx.execute("""
@@ -308,6 +344,7 @@ def _propose(tx, row, action, cfg, peer, now):
     s, trigger = row["s"], row["trigger_id"]
     msg = _message(tx, s, trigger)
     thread = msg["thread"]
+    check_turn(tx, s, thread, cfg)
     id = str(uuid.uuid4())
     if kind == "tool.call":
         data = dict(thread=thread, rev=row["catalog_rev"], name=action["name"], args=action["args"])

@@ -61,7 +61,7 @@ Etkin komut `--mode server` içermeli. `client.conf` kurma. Henüz soketleri ve 
 
 ## 3. Yerel ayarları tamamla
 
-`/etc/kovan/ayarlar.json` içinde `ad` için `Venta`, `es.ad` için `Yoldaş`, dinleyici için `127.0.0.1:8765` ve `/ws` değerlerini doğrula. Üç yerel rol başlangıçta `daxer` olur. Kasa `/home/daxer/Documents/ventaOS` dizinidir.
+`/etc/kovan/ayarlar.json` içinde `ad` için `Venta`, `es.ad` için `Yoldaş`, dinleyici için `127.0.0.1:8765` ve `/ws` değerlerini doğrula. Üç yerel rol başlangıçta `daxer` olur. Kasa `/home/daxer/Documents/ventaOS` dizinidir. A için `otomatik.konu_tur_siniri` değerini 0 yap. Günlük sınır geçerli kalır.
 `es.url` her iki uçta `wss://kovan.daxer.dev/ws` kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. Ayrı sahipte `onay_kipi` için `sahip-hesabi`, aksi durumda aynı ajan ve sahip hesabıyla `ayni-hesap` seç.
 
 Telegram isteğe bağlıdır. Yalnız bu uca ait `bot_token` ve `chat_id` dizgelerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine yaz (kovan:kovan 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.

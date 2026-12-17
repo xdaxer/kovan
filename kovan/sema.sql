@@ -16,8 +16,9 @@ CREATE TABLE items (
     state TEXT NOT NULL CHECK(state IN (
         'draft','cancelled','approved','signed','queued','sent','acked','rejected',
         'accepted','completed','received','pending_owner','ready','running','result_queued',
-        'closed','staged','offered','transferring','verifying','complete','failed')),
+        'closed','staged','offered','transferring','verifying','complete','failed','purged')),
     thread TEXT, created INTEGER NOT NULL, read_at INTEGER,
+    auto_turns INTEGER NOT NULL DEFAULT 0 CHECK(auto_turns >= 0),
     origin TEXT NOT NULL CHECK(origin IN ('human','auto','peer','system')), UNIQUE(s,id)
 );
 CREATE INDEX items_read ON items(s,dir,read_at,n);
@@ -87,7 +88,7 @@ CREATE TABLE files (
     size INTEGER NOT NULL CHECK(size >= 0),
     chunk INTEGER NOT NULL CHECK(chunk IN (65536,131072,262144,524288,1048576)),
     sha256 TEXT NOT NULL, next INTEGER NOT NULL CHECK(next BETWEEN 0 AND size),
-    state TEXT NOT NULL CHECK(state IN ('staged','offered','transferring','verifying','complete','failed')),
+    state TEXT NOT NULL CHECK(state IN ('staged','offered','transferring','verifying','complete','failed','purged')),
     step_id TEXT, updated INTEGER NOT NULL, PRIMARY KEY(s,id), UNIQUE(s,step_id),
     FOREIGN KEY(s,id) REFERENCES items(s,id) ON DELETE RESTRICT
 );
@@ -121,7 +122,7 @@ CREATE TABLE events (
 CREATE INDEX events_cursor ON events(s,n);
 CREATE TABLE notices (
     key TEXT NOT NULL PRIMARY KEY,
-    kind TEXT NOT NULL CHECK(kind IN ('message','call','result','file','approval','limit')),
+    kind TEXT NOT NULL CHECK(kind IN ('message','call','result','file','approval','limit','thread_limit')),
     item_n INTEGER REFERENCES items(n) ON DELETE RESTRICT, day TEXT,
     state TEXT NOT NULL CHECK(state IN ('pending','sent','failed')),
     tries INTEGER NOT NULL CHECK(tries >= 0), retry_at INTEGER NOT NULL
