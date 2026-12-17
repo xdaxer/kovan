@@ -64,7 +64,9 @@ Etkin komut `--mode server` içermeli. `client.conf` kurma. Henüz soketleri ve 
 `/etc/kovan/ayarlar.json` içinde `ad` için `Ajan A`, `es.ad` için `Ajan B`, dinleyici için `127.0.0.1:8765` ve `/ws` değerlerini doğrula. Üç yerel rol için mevcut hesapları yaz. Başlangıçta `otomatik.kasa` değeri `null` kalır. Yalnız günlük sınır isteniyorsa `otomatik.konu_tur_siniri` değerini 0 yap. Günlük sınır geçerli kalır.
 Her iki uçta `es.url` içindeki `kovan.example.com` yer tutucusunu A sunucusunun gerçek alan adıyla değiştir. `wss://` ve `/ws` aynı kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. Ayrı sahipte `onay_kipi` için `sahip-hesabi`, aksi durumda aynı ajan ve sahip hesabıyla `ayni-hesap` seç.
 
-Telegram isteğe bağlıdır. Yalnız bu uca ait `bot_token` ve `chat_id` dizgelerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine yaz (kovand:kovand 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
+Telegram isteğe bağlıdır. Botun `bot_token` değerini ve A sahibinin `chat_id` değerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine dizge olarak yaz (kovand:kovand 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
+
+Ortak bot kullanacaksan aynı dosyaya `"es_chat_id": "<B_SOHBET_KIMLIGI>"` alanını ekle. Yer tutucuyu `chat_id` ile aynı biçimde sıfır olmayan işaretli ondalık bir dizgeyle değiştir. Bot anahtarı yalnız A'da kalır. B, A'dan gelen mesaj, araç çağrısı veya sonucu kalıcı olarak kabul ettiğinde ya da dosya aktarımı tamamlandığında bot B'nin sohbetine yalnız A'daki kayıt numarasını ve türünü gönderir. `kovan ayar goster` çıktısında `es_chat_id` yalnız true veya false görünür. Yalnız yerel bildirim için alanı atla.
 
 Ayar değişiminde aynı dizinde tek bağlantılı normal geçici dosya kullan. Sahip ve kipi koru, dosyayı fsync ile eşitle, atomik olarak yeniden adlandır ve dizini eşitle. [Tasarım bölüm 7](../TASARIM.md) izinleri geçerlidir.
 

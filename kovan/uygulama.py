@@ -325,7 +325,9 @@ async def dispatch(ctx: Context, peer: Peer, op: str, args: Obj) -> Obj:
             raise Fault("config", error.field)
         if op == "validate" and ayar.service_config(ctx.root) != cfg:
             raise Fault("conflict")
-        return dict(rev=cfg.rev, valid=True, **({"raw": cfg.raw} if op == "config" else {}))
+        if op == "config":
+            return dict(rev=cfg.rev, valid=True, raw=cfg.raw, es_chat_id=ayar.has_peer_chat(cfg))
+        return dict(rev=cfg.rev, valid=True)
     if op == "public":
         return kripto.public(ctx.me)
     if op in ("status", "auto.status"):

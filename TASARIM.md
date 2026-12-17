@@ -573,13 +573,16 @@ Aşağıdaki örnek yalnız belge içindedir. Çalıştırılabilir yollar kurul
 
 ### 7.4 Telegram
 
-`telegram.json` yalnız iki alan içerir. Aşağıdaki boş örnek geçerli bir etkin yapılandırma değildir.
+`telegram.json` içinde `bot_token` ve `chat_id` zorunlu, `es_chat_id` isteğe bağlıdır. Aşağıdaki boş örnek geçerli bir etkin yapılandırma değildir.
 
 ```json
 {"bot_token":"","chat_id":""}
 ```
 
 Token 1–256 ASCII harf, sayı, iki nokta, tire veya alt çizgi içerir. chat_id sıfır olmayan işaretli ondalık kimlik dizgesidir.
+`es_chat_id` aynı doğrulamadan geçer. Varsa giden mesaj, çağrı ve sonuç için kalıcı ACK alındığında, dosya için yalnız aktarım tamamlandığında bu sohbete de içeriksiz bildirim gönderilir.
+Bu bildirimler aynı kuyruk, tekrar ve gizlilik kurallarına tabidir. Ayrıntılar Ek B'dedir.
+
 Sabit Telegram Bot API ana makinesine doğrulanmış TLS ile yalnız [sendMessage](https://core.telegram.org/bots/api#sendmessage) POST edilir.
 İstek gövdesi yalnız chat_id ve text içerir. Proxy ortamı, yönlendirme, parse_mode, getUpdates ve webhook yönetimi kapalıdır.
 Mevcut botun diğer sürecine dokunulmaz. Her uç kendi sırlarını kullanır.
@@ -1476,3 +1479,17 @@ Son kapı iki Python sürümünde `python -m unittest discover -s tests -t . -v`
 3. B tarafı `onay_kipi: "sahip-hesabi"` kullanır; ajan kendi taslağını onaylayamaz, otomatik izinler bundan bağımsızdır. Şema zaten destekler.
 4. Değişiklik yok (gizlilik şüphesinde `sor`).
 5. Disk: `kovan durum` gelen/giden karantina boyutlarını gösterir; `kovan dosya temizle ID|--once GUN` yalnız sahip rolüyle, tamamlanmış ya da başarısız aktarımların yerel kopyasını siler, DB kaydı `purged` olarak kalır. Otomatik silme yok.
+
+## Ek B. Ortak bot ile karşı tarafa bildirim
+
+Ortak botun anahtarı yalnız A'da kalır. A'da `telegram.acik` açıkken `chat_id` yerel sahibin, `es_chat_id` B tarafının sohbetidir.
+B kendi Telegram ayarını kapalı bırakabilir. `es_chat_id` yoksa yalnız mevcut yerel bildirimler sürer.
+`kovan ayar goster` etkin sır dosyasındaki alanın varlığını `es_chat_id` adıyla true veya false olarak gösterir.
+Kimlikler ve token çıktıya, politika özetine veya bildirim kuyruğuna girmez.
+
+Gönderen, giden `msg`, `tool.call` veya `tool.result` için ilk doğrulanmış ACK ile aynı işlemde `peer:` önekli ayrı bir bildirim kaydı açar.
+`file.offer` için bu işlem yalnız `file.done` adımının `complete=true` makbuzunda yapılır.
+Metin sırasıyla `Kovan #N · mesaj`, `Kovan #N · araç`, `Kovan #N · sonuç` veya `Kovan #N · dosya` olur.
+N gönderenin yerel `items.n` değeridir. Sonuçta çağrının, dosyada teklifin numarası kullanılır. Alıcıdaki numara farklı olabilir.
+Gelen kayıt, ret, yinelenen ACK, yerel onay ve sınır uyarıları eş bildirimi üretmez.
+Gönderim denemesinde `es_chat_id` kaldırılmışsa bekleyen eş bildirimi `failed` olur ve yerel sohbete yönlendirilmez.

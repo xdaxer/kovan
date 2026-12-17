@@ -5,7 +5,7 @@ import threading
 from typing import Callable
 from uuid import uuid4
 
-from . import dosya, kripto
+from . import dosya, kripto, telegram
 from .depo import Store
 from .protokol import (CONTROL, MAX_INT, MAX_PLAIN, b64, canonical, decode,
                        reference, unb64, validate_body, validate_data)
@@ -354,6 +354,8 @@ class Delivery:
                        (state, self.s, mid))
         tx.execute("INSERT INTO events(s,kind,item_id,created) VALUES(?,'delivery',?,?)",
                    (self.s, None if row["type"] == "tool.list" else mid, now))
+        if not rejected:
+            telegram.queue_peer(tx, self.cfg, self.s, row["type"], mid, now)
 
     def recover(self) -> None:
         with self.store.disk_lock:

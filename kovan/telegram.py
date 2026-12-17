@@ -3,16 +3,17 @@
 import asyncio
 import http.client
 import json
-import re
 import ssl
 import time
 
-from .ayar import read_json
+from . import ayar
 from .protokol import canonical
 from .sozlesme import SCHEMA, Context, Fault
 
 _LABELS = {"message": "mesaj", "call": "araç", "result": "sonuç",
            "file": "dosya", "approval": "onay"}
+_PEER_KINDS = {"msg": "message", "tool.call": "call", "tool.result": "result",
+               "file.done": "file"}
 _DELAYS = (5, 30, 300)
 _TIMEOUT = 5
 
@@ -29,14 +30,21 @@ def format_notice(kind: str, n: int, limit: int | None) -> str:
     raise Fault(SCHEMA)
 
 
-def _post(root, text, deadline):
+def queue_peer(tx, cfg, stream, record_type, item_id, now):
+    kind = _PEER_KINDS.get(record_type)
+    if not kind or not ayar.has_peer_chat(cfg):
+        return
+    # Sonuç çağrının, tamamlanan dosya teklifin yerel numarasını kullanır.
+    tx.execute("""INSERT OR IGNORE INTO notices(key,kind,item_n,state,tries,retry_at)
+                  SELECT ?,?,n,'pending',0,? FROM items WHERE s=? AND id=?""",
+               (f"peer:{kind}:{stream}:{item_id}", kind, now, stream, item_id))
+
+
+def _post(root, text, deadline, peer):
     try:
-        secret = read_json(root / "etc/kovan/telegram.json", "telegram")
-        token, chat = secret["bot_token"], secret["chat_id"]
-        if (secret.keys() != {"bot_token", "chat_id"}
-                or not re.fullmatch(r"[A-Za-z0-9:_-]{1,256}", token)
-                or not re.fullmatch(r"-?[1-9][0-9]*", chat)):
-            return "failed"
+        secret = ayar._secret(root / "etc/kovan/telegram.json")
+        token = secret["bot_token"]
+        chat = secret["es_chat_id" if peer else "chat_id"]
         body = canonical({"chat_id": chat, "text": text})
         tls = ssl.create_default_context()
         tls.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -77,6 +85,9 @@ async def _once(ctx):
     if row is None:
         return False
     try:
+        peer = row["key"].startswith("peer:")
+        if peer and row["kind"] not in _PEER_KINDS.values():
+            raise Fault(SCHEMA)
         if row["kind"] == "limit":
             n, limit = row["used"], ctx.cfg.raw["otomatik"]["gunluk_sinir"]
         else:
@@ -84,7 +95,7 @@ async def _once(ctx):
         text = format_notice(row["kind"], n, limit)
         deadline = time.monotonic() + _TIMEOUT
         state = await asyncio.wait_for(
-            asyncio.to_thread(_post, ctx.root, text, deadline), _TIMEOUT)
+            asyncio.to_thread(_post, ctx.root, text, deadline, peer), _TIMEOUT)
     except asyncio.TimeoutError:
         state = "retry"
     except Fault:
