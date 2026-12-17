@@ -27,6 +27,8 @@ class Store:
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
+            CREATE TABLE items(n,s,id);
+            INSERT INTO items VALUES(21,'s','2471a600-0000-4000-8000-000000000001'),(22,'s','00abcd00-0000-4000-8000-000000000002');
             CREATE TABLE notices(key,kind,item_n,day,state,tries,retry_at);
             CREATE TABLE auto_days(day,used);
             INSERT INTO auto_days VALUES ('2026-01-01',100);
@@ -130,7 +132,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await telegram._once(self.ctx))
         self.assertEqual(self.store.state(), ("sent", 1, 0))
         self.assertEqual(self.http.calls, [
-            ("POST", f"/bot{TOKEN}/sendMessage", {"chat_id": CHAT, "text": "Kovan #21 · mesaj"},
+            ("POST", f"/bot{TOKEN}/sendMessage", {"chat_id": CHAT, "text": "Kovan #21 · mesaj · 2471a6"},
              {"Content-Type": "application/json"})])
         self.assertEqual((self.http.host, self.http.timeout), ("api.telegram.org", 5))
         self.assertEqual(self.http.debuglevel, 0)
@@ -144,12 +146,37 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.http.status = 429
         await telegram._once(self.ctx)
         self.assertEqual(self.store.state(), ("pending", 1, self.clock.wall_ms() + 5000))
-        self.assertEqual(self.http.calls[0][2], dict(chat_id="-123", text="Kovan #21 · mesaj"))
+        self.assertEqual(self.http.calls[0][2], dict(chat_id="-123", text="Kovan #21 · mesaj · 2471a6"))
         self.file.write_text(json.dumps(dict(bot_token=TOKEN, chat_id=CHAT)))
         self.clock.advance(5)
         await telegram._once(self.ctx)
         self.assertEqual(self.store.state(), ("failed", 2, 0))
         self.assertEqual(len(self.http.calls), 1)
+
+    async def test_content_fields_and_retry_after_disable(self):
+        self.ctx.cfg.raw["telegram"]["icerik"] = True
+        self.store.db.executescript("""
+            CREATE TABLE calls(s,id,name,args,result);
+            CREATE TABLE files(s,id,name,size);
+            INSERT INTO files VALUES('s','00abcd00-0000-4000-8000-000000000002','ö.txt',123);
+        """)
+        result = telegram.canonical(dict(status="failed", exit=7, stdout="a\x00b", stderr="özel"))
+        self.store.execute("INSERT INTO calls VALUES('s','2471a600-0000-4000-8000-000000000001','saat',?,?)",
+                           (b'{"format":"%H"}', result))
+        for kind, n, expected in [
+                ("call", 21, 'araç · 2471a6\nsaat\n{"format":"%H"}'),
+                ("result", 21, "sonuç · 2471a6\nfailed · çıkış 7\nab"),
+                ("approval", 21, "onay · 2471a6"),
+                ("file", 22, "dosya · 00abcd\nö.txt · 123 bayt")]:
+            self.store.execute("UPDATE notices SET kind=?,item_n=?,state='pending',tries=0", (kind, n))
+            self.http.status = 429 if kind == "file" else 200
+            await telegram._once(self.ctx)
+            self.assertEqual(self.http.calls[-1][2]["text"], f"Kovan #{n} · {expected}")
+        self.clock.advance(5)
+        self.ctx.cfg.raw["telegram"]["icerik"] = False
+        self.http.status = 200
+        await telegram._once(self.ctx)
+        self.assertEqual(self.http.calls[-1][2]["text"], "Kovan #22 · dosya · 00abcd")
 
     async def test_peer_excludes_local_notices(self):
         self.file.write_text(json.dumps(dict(bot_token=TOKEN, chat_id=CHAT, es_chat_id="123")))

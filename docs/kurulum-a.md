@@ -66,7 +66,9 @@ Her iki uçta `es.url` içindeki `kovan.example.com` yer tutucusunu A sunucusunu
 
 Telegram isteğe bağlıdır. Botun `bot_token` değerini ve A sahibinin `chat_id` değerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine dizge olarak yaz (kovand:kovand 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
 
-Ortak bot kullanacaksan aynı dosyaya `"es_chat_id": "<B_SOHBET_KIMLIGI>"` alanını ekle. Yer tutucuyu `chat_id` ile aynı biçimde sıfır olmayan işaretli ondalık bir dizgeyle değiştir. Bot anahtarı yalnız A'da kalır. B, A'dan gelen mesaj, araç çağrısı veya sonucu kalıcı olarak kabul ettiğinde ya da dosya aktarımı tamamlandığında bot B'nin sohbetine yalnız A'daki kayıt numarasını ve türünü gönderir. `kovan ayar goster` çıktısında `es_chat_id` yalnız true veya false görünür. Yalnız yerel bildirim için alanı atla.
+Ortak bot kullanacaksan aynı dosyaya `"es_chat_id": "<B_SOHBET_KIMLIGI>"` alanını ekle. Yer tutucuyu `chat_id` ile aynı biçimde sıfır olmayan işaretli ondalık bir dizgeyle değiştir. Bot anahtarı yalnız A'da kalır. B, A'dan gelen mesaj, araç çağrısı veya sonucu kalıcı olarak kabul ettiğinde ya da dosya aktarımı tamamlandığında bot B'nin sohbetine varsayılan olarak yalnız A'daki kayıt numarasını ve türünü gönderir. `kovan ayar goster` çıktısında `es_chat_id` yalnız true veya false görünür. Yalnız yerel bildirim için alanı atla.
+
+İki uç aynı sürüme güncellenmeli. `telegram.icerik` iki sohbeti birlikte etkiler. Açmadan önce [Telegram gizliliği, yanıtlar ve sürüm geçişini](telegram.md) incele.
 
 Ayar değişiminde aynı dizinde tek bağlantılı normal geçici dosya kullan. Sahip ve kipi koru, dosyayı fsync ile eşitle, atomik olarak yeniden adlandır ve dizini eşitle. [Tasarım bölüm 7](../TASARIM.md) izinleri geçerlidir.
 

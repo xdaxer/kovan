@@ -205,13 +205,21 @@ async def invoke(job: Obj) -> Obj:
            if k in os.environ}
     if kasa:
         env["KOVAN_KASA"] = kasa
-    payload = canonical({key: job[key] for key in ("message", "permissions", "tools")})
+    instruction = job.get("kind") == "talimat"
+    if instruction:
+        payload = canonical(dict(kind="talimat", instruction=job["instruction"],
+                                 untrusted=dict(message=job["message"], history=job["history"])))
+    else:
+        payload = canonical({key: job[key] for key in ("message", "permissions", "tools")})
     proc = await asyncio.create_subprocess_exec(
         *_argv(job["model"], kasa), cwd=PROFILE / "empty", env=env,
         close_fds=True, start_new_session=True, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
-        return await asyncio.wait_for(_communicate(proc, payload), TIMEOUT)
+        action = await asyncio.wait_for(_communicate(proc, payload), TIMEOUT)
+        if instruction and action["type"] not in ("msg", "sor", "none"):
+            raise Fault("policy")
+        return action
     except asyncio.TimeoutError:
         raise Fault("timeout") from None
     finally:

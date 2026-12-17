@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from weakref import WeakKeyDictionary
 
 from . import araclar, ayar
+from .cerceve import MAX_FRAME
+from .telegram import short_code
 from .kripto import stream_id
 from .protokol import b64, canonical, decode, validate_data
 from .sozlesme import Clock, Config, Context, Fault, Id, Ms, Obj, Peer, Tx
@@ -89,7 +91,8 @@ def budget(tx, cfg, now):
     if used >= limit:
         if tx.execute("UPDATE auto_days SET warned=1 WHERE day=? AND warned=0", (day,)):
             _event(tx, _active(tx), "limit", None, now, cfg, day=day)
-        tx.execute("UPDATE auto_jobs SET state='skipped',reason='limit' WHERE state='pending'", ())
+        tx.execute("""UPDATE auto_jobs SET state='skipped',reason='limit'
+                      WHERE state='pending' AND kind='auto'""", ())
     return {"day": day, "used": used, "limit": limit}
 
 
@@ -231,11 +234,11 @@ def _turn(tx, row, automatic, cfg, now):
                    VALUES(?,'thread_limit',?,'pending',0,?)""",
                    ("thread_limit:" + row["id"], row["n"], now))
     tx.execute("""UPDATE auto_jobs SET state='skipped',reason='thread_limit'
-               WHERE s=? AND state='pending' AND trigger_id IN
+               WHERE s=? AND state='pending' AND kind='auto' AND trigger_id IN
                (SELECT id FROM items WHERE s=? AND thread=?)""", (s, s, thread))
 
 
-def _approve(tx, id, expected, peer, cfg, automatic):
+def _approve(tx, id, expected, peer, cfg, automatic, *, owner_uid=None):
     ctx = _ctx.get()
     row, intent = _load(tx, id, cfg)
     _check(row["digest"] == expected)
@@ -244,6 +247,12 @@ def _approve(tx, id, expected, peer, cfg, automatic):
     _check(row["policy_rev"] == cfg.rev and ctx and ctx.cfg.rev == cfg.rev)
     now = _now()
     action, s = intent["action"], row["s"]
+    uid = peer.uid
+    source = "auto" if automatic else "approved"
+    if owner_uid is not None:
+        _check(not automatic and action == "send_msg"
+               and owner_uid == ayar._roles(cfg.raw)["sahip"], "policy")
+        uid, source = owner_uid, "telegram-talimat"
     if automatic:
         _check(action != "run_call" and peer.uid == row["author"], "policy")
         check_turn(tx, s, row["thread"], cfg)
@@ -259,14 +268,14 @@ def _approve(tx, id, expected, peer, cfg, automatic):
         state = "queued"
         if action == "send_call":
             tx.execute("UPDATE calls SET state='queued' WHERE s=? AND id=?", (s, id))
-    if not automatic:
+    if not automatic and owner_uid is None:
         ayar.authorize(peer, "approve", cfg)
     _check(ctx.cfg.rev == cfg.rev)
     _check(tx.execute("""UPDATE drafts SET approver=?,approved=?
-           WHERE s=? AND id=? AND approved IS NULL""", (peer.uid, now, s, id)) == 1)
+           WHERE s=? AND id=? AND approved IS NULL""", (uid, now, s, id)) == 1)
     tx.execute("UPDATE items SET state=? WHERE s=? AND id=?", (state, s, id))
     tx.execute("INSERT INTO audit(s,item_id,uid,action,digest,time,code) VALUES(?,?,?,?,?,?,?)",
-               (s, id, peer.uid, action, expected, now, "auto" if automatic else "approved"))
+               (s, id, uid, action, expected, now, source))
     _event(tx, s, "delivery", id, now, cfg)
     row["state"] = state
     return _view(row, intent)
@@ -275,6 +284,29 @@ def _approve(tx, id, expected, peer, cfg, automatic):
 def approve(tx: Tx, id: Id, digest: str, peer: Peer, cfg: Config) -> Obj:
     ayar.authorize(peer, "approve", cfg)
     return _approve(tx, id, digest, peer, cfg, False)
+
+
+def telegram_reply(tx, parent, text, peer):
+    """Sahip isteğini aynı mesajın diğer işlerinden bağımsız kaydet."""
+    ctx = current()
+    s, cfg = ctx.delivery.s, ctx.cfg
+    if peer is None:
+        _check(ctx.mode == "client" and cfg.raw["telegram"]["es_aktarim"], "policy")
+        owner = ayar._roles(cfg.raw)["sahip"]
+    else:
+        ayar.authorize(peer, "telegram.reply", cfg)
+        owner = peer.uid
+    job_id, now = str(uuid.uuid4()), _now()
+    data = dict(reply_to=parent, text=text)
+    validate_data("relay.msg", data)
+    ctx.delivery.check_references(tx, "relay.msg", job_id, data)
+    thread = _message(tx, s, parent)["thread"]
+    tx.execute("""INSERT INTO auto_jobs(s,job_id,trigger_id,kind,source,instruction,owner_uid,
+                  state,policy_rev,created) VALUES(?,?,?,'talimat','telegram',?,?,'pending',?,?)""",
+               (s, job_id, parent, text, owner, cfg.rev, now))
+    tx.execute("UPDATE items SET auto_turns=0 WHERE s=? AND id=?", (s, thread))
+    _event(tx, s, "job", parent, now, cfg)
+    return dict(job_id=job_id, kod=short_code(parent))
 
 
 def automatic(tx, id, peer, cfg):
@@ -304,8 +336,8 @@ def schedule(tx, body, cfg, now):
             return
         raise
     if state["used"] < state["limit"] and tx.execute("""
-        INSERT OR IGNORE INTO auto_jobs(s,trigger_id,state,policy_rev,created)
-        SELECT s,id,'pending',?,? FROM items
+        INSERT OR IGNORE INTO auto_jobs(s,job_id,trigger_id,kind,state,policy_rev,created)
+        SELECT s,id,id,'auto','pending',?,? FROM items
         WHERE s=? AND id=? AND type='msg' AND dir='in' AND state='accepted'""",
         (cfg.rev, now, s, id)):
         _event(tx, s, "job", id, now, cfg)
@@ -321,25 +353,53 @@ def _message(tx, s, id):
                   ON t.s=m.s AND t.id=m.thread WHERE m.s=? AND m.id=?""", (s, id))
 
 
+def _history(tx, s, job):
+    rows = tx.all("""SELECT i.id,i.dir,m.reply_to,m.text FROM items i JOIN messages m USING(s,id)
+                     WHERE i.s=? AND i.thread=? AND i.id<>? AND i.state IN ('accepted','sent','acked')
+                     ORDER BY i.n DESC LIMIT 10""",
+                  (s, job["message"]["thread"], job["trigger_id"]))
+    # Kontrol karakterleri JSON'da büyüyebilir. RPC zarfına da yer bırak.
+    remaining = MAX_FRAME - 1024 - len(canonical(job))
+    history = []
+    for row in rows:
+        remaining -= len(canonical(row)) + 1
+        if remaining < 0:
+            break
+        history.append(row)
+    return history[::-1]
+
+
 def _take(tx, s, peer, cfg, now):
     tx.execute("""UPDATE auto_jobs SET state='skipped',reason='policy'
-               WHERE state='pending' AND (s<>? OR policy_rev<>? OR ?)""",
+               WHERE state='pending' AND (s<>? OR policy_rev<>? OR (kind='auto' AND ?))""",
                (s, cfg.rev, not _enabled(cfg)))
-    if not _enabled(cfg) or tx.one("SELECT 1 FROM auto_jobs WHERE state='running'", ()):
+    if tx.one("SELECT 1 FROM auto_jobs WHERE state='running'", ()):
         return {}
-    budget(tx, cfg, now)
-    row = tx.one("""SELECT trigger_id FROM auto_jobs WHERE s=? AND state='pending'
-                 ORDER BY created,rowid LIMIT 1""", (s,))
+    pending = """SELECT * FROM auto_jobs WHERE s=? AND state='pending'
+                 ORDER BY created,rowid LIMIT 1"""
+    row = tx.one(pending, (s,))
+    if row and row["kind"] == "auto":
+        state = budget(tx, cfg, now)
+        if state["used"] >= state["limit"]:
+            row = tx.one(pending, (s,))
     if not row:
         return {}
     id, lease = row["trigger_id"], b64(secrets.token_bytes(32))
-    cat = _catalog(tx, s, "in")
     auto = cfg.raw["otomatik"]
+    job = dict(trigger_id=id, lease=lease, policy_rev=cfg.rev, model=auto["model"],
+               kasa=auto["kasa"], message=_message(tx, s, id))
+    rev = None
+    if row["kind"] == "talimat":
+        job.update(kind="talimat", job_id=row["job_id"], instruction=row["instruction"],
+                   tools=[], permissions={k: k == "mesaj" for k in auto["izinler"]})
+        job["history"] = _history(tx, s, job)
+    else:
+        cat = _catalog(tx, s, "in")
+        rev = cat["rev"]
+        job.update(permissions=auto["izinler"], tools=cat["tools"])
     _check(tx.execute("""UPDATE auto_jobs SET state='running',lease=?,uid=?,started=?,catalog_rev=?
-        WHERE s=? AND trigger_id=? AND state='pending'""", (lease, peer.uid, now, cat["rev"], s, id)))
-    return dict(trigger_id=id, lease=lease, policy_rev=cfg.rev, model=auto["model"],
-                kasa=auto["kasa"], permissions=auto["izinler"], message=_message(tx, s, id),
-                tools=cat["tools"])
+        WHERE s=? AND job_id=? AND state='pending'""", (lease, peer.uid, now, rev, s, row["job_id"])))
+    return job
 
 
 def _propose(tx, row, action, cfg, peer, now):
@@ -349,7 +409,12 @@ def _propose(tx, row, action, cfg, peer, now):
     s, trigger = row["s"], row["trigger_id"]
     msg = _message(tx, s, trigger)
     thread = msg["thread"]
-    check_turn(tx, s, thread, cfg)
+    if row["kind"] == "talimat":
+        _check(kind in ("msg", "sor"), "policy")
+        if kind == "msg":
+            _check(action["text"].strip() != row["instruction"].strip(), "policy")
+    else:
+        check_turn(tx, s, thread, cfg)
     id = str(uuid.uuid4())
     if kind == "tool.call":
         data = dict(thread=thread, rev=row["catalog_rev"], name=action["name"], args=action["args"])
@@ -364,12 +429,13 @@ def _propose(tx, row, action, cfg, peer, now):
     if kind == "tool.call":
         tx.execute("""INSERT INTO calls(s,id,name,rev,args,state) VALUES(?,?,?,?,?,'draft')""",
                    (s, id, data["name"], data["rev"], canonical(data["args"])))
-    expected = freeze(tx, s, id, intent, data, peer.uid, cfg)
+    owner = row["owner_uid"]
+    expected = freeze(tx, s, id, intent, data, peer.uid if owner is None else owner, cfg)
     if kind == "sor":
         n = tx.one("SELECT n FROM items WHERE s=? AND id=?", (s, id))["n"]
         _event(tx, s, "approval", id, now, cfg, n=n)
     else:
-        _approve(tx, id, expected, peer, cfg, True)
+        _approve(tx, id, expected, peer, cfg, owner is None, owner_uid=owner)
     return id
 
 
@@ -383,9 +449,9 @@ def job(tx, op, args, peer, cfg):
         return _take(tx, s, peer, cfg, now)
     _check(op in ("job.fail", "job.finish"), "schema")
     id = args["trigger_id"]
-    row = tx.one("SELECT * FROM auto_jobs WHERE s=? AND trigger_id=?", (s, id))
-    _check(row and row["uid"] == peer.uid and row["lease"]
-           and secrets.compare_digest(row["lease"], args["lease"]), "policy")
+    row = tx.one("SELECT * FROM auto_jobs WHERE s=? AND trigger_id=? AND lease=?",
+                 (s, id, args["lease"]))
+    _check(row and row["uid"] == peer.uid, "policy")
     if row["state"] == "done" or row["state"] == "failed" and op == "job.fail":
         return {"state": row["state"], "action_id": row["action_id"]}
     _check(row["state"] == "running" and 0 <= now - row["started"] < 630000)
@@ -395,7 +461,8 @@ def job(tx, op, args, peer, cfg):
         _check(args["code"] in FAIL_CODES, "schema")
         state, reason = "failed", args["code"]
     else:
-        _check(_enabled(cfg) and cfg.rev == row["policy_rev"] == args["policy_rev"], "policy")
+        _check(row["kind"] == "talimat" or _enabled(cfg), "policy")
+        _check(cfg.rev == row["policy_rev"] == args["policy_rev"], "policy")
         validate_action(args["action"])
         action_id = _propose(tx, row, args["action"], cfg, peer, now)
         if args["action"]["type"] == "sor":
@@ -403,6 +470,7 @@ def job(tx, op, args, peer, cfg):
         state = "done"
     ayar.authorize(peer, op, cfg)
     _check(tx.execute("""UPDATE auto_jobs SET state=?,action_id=?,reason=?
-           WHERE s=? AND trigger_id=? AND state='running'""", (state, action_id, reason, s, id)))
+           WHERE s=? AND job_id=? AND state='running'""",
+                      (state, action_id, reason, s, row["job_id"])))
     _event(tx, s, "job", id, now, cfg)
     return {"state": state, "action_id": action_id}

@@ -276,6 +276,33 @@ class Policy(unittest.TestCase):
         self.assertFalse(self.tx.all("SELECT * FROM drafts"))
         self.assertFalse(self.tx.all("SELECT * FROM auto_debits"))
 
+    def test_instruction_shares_queue_and_survives_limits(self):
+        self.ctx.delivery.s = self.s
+        self.auto.update(gunluk_sinir=1, konu_tur_siniri=1)
+        auto = self.trigger()
+        first = p.telegram_reply(self.tx, ID, "Açıkla", self.agent)
+        self.assertFalse(self.job("take"))
+        sent = self.job("finish", **auto, action=dict(type="msg", text="Otomatik"))
+        self.assertEqual(self.tx.one("SELECT auto_turns FROM items WHERE id=?", (ID,))["auto_turns"], 1)
+        second = p.telegram_reply(self.tx, ID, "Bir de sor", self.agent)
+        self.assertEqual(self.tx.one("SELECT auto_turns FROM items WHERE id=?", (ID,))["auto_turns"], 0)
+        for request in (first, second):
+            job = self.job("take")
+            self.assertEqual(job["job_id"], request["job_id"])
+            self.assertEqual(job["trigger_id"], ID)
+            self.assertEqual(self.job("finish", **auto, action=dict(type="none")), sent)
+            ref = {k: job[k] for k in ("trigger_id", "lease", "policy_rev")}
+            for action in (dict(type="tool.call", name="saat", args={}),
+                           dict(type="msg", text=job["instruction"] + "\n")):
+                with self.assertRaisesRegex(Fault, "policy"):
+                    self.job("finish", **ref, action=action)
+            result = self.job("finish", **ref, action=dict(type="msg", text="Ajandan"))
+            self.assertEqual(self.job("finish", **ref, action=dict(type="none")), result)
+        self.assertEqual(self.ctx.delivery.enqueue.call_count, 3)
+        self.assertEqual(self.tx.one("SELECT used FROM auto_days")["used"], 1)
+        self.assertEqual(len(self.tx.all("SELECT * FROM auto_debits")), 1)
+        self.assertFalse(self.job("take"))
+
     def test_changed_plan(self):
         from kovan.araclar import Plan
         from dataclasses import asdict

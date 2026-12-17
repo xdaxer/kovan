@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__, ayar, ipc, kripto
+from .telegram import short_code
 from .protokol import canonical, decode
 from .sozlesme import Clock, Fault, Obj
 from kovan.sozlesme import SERVICE_USER
@@ -96,11 +97,21 @@ def _frame(data, width):
     yield border
 
 
+def _with_code(item):
+    if "id" in item:
+        return dict(item, kod=short_code(item["id"]))
+    return item
+
+
 def render(data: Obj, json_mode: bool) -> str:
+    # Yalnız dış öğeyi genişlet. Niyet, içerik ve onay özeti aynen kalır.
+    data = _with_code(data)
+    if "items" in data:
+        data = dict(data, items=[_with_code(item) for item in data["items"]])
     if json_mode:
         return _json(dict(v=1, ok=True, data=data))
     width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
-    trusted = {k: data[k] for k in ("n", "id", "peer_kid", "ozet") if k in data}
+    trusted = {k: data[k] for k in ("n", "id", "job_id", "kod", "peer_kid", "ozet") if k in data}
     content = {k: v for k, v in data.items() if k not in trusted}
     frames = [content, trusted] if content and trusted else [data]
     return "\n".join(line for frame in frames for line in _frame(frame, width))
@@ -146,6 +157,13 @@ def _parser():
         return main.add_parser(name).add_subparsers(required=True)
 
     add(main, "durum", "status")
+    reply = add(main, "telegram-yanit", "telegram.reply")
+    reply.description = "Sahibin talimatını ajana iletir. Yanıtı ajan yazar ve gönderebilir."
+    reply.add_argument("--kimden", choices=("sahip", "es"), required=True)
+    target = reply.add_mutually_exclusive_group(required=True)
+    target.add_argument("--n", type=_number)
+    target.add_argument("--kod")
+    reply.add_argument("--stdin", action="store_true", required=True)
     read = add(main, "oku", "read")
     read.add_argument("--hepsi", action="store_true")
     read.add_argument("--isaretleme", action="store_true")
@@ -265,15 +283,37 @@ def _stdin(limit):
     return raw
 
 
+async def _number_for_code(code):
+    if not re.fullmatch("[0-9a-f]{6}", code):
+        raise Fault("schema", "kod")
+    found = None
+    after = 0
+    while after is not None:
+        page = await ipc.call("read", dict(hepsi=True, isaretleme=True, sonra=after, adet=100))
+        for item in page["items"]:
+            if short_code(item["id"]) == code:
+                if found is not None:
+                    raise Fault("conflict", "kod")
+                found = item
+        after = page["next"]
+    if found is None or found["type"] != "msg":
+        raise Fault("not_found", "kod")
+    return found["n"]
+
+
 async def _execute(op, args, json_mode):
     def output(data):
         print(render(data, json_mode), flush=True)
 
     if op == "purge":
         args = {k: v for k, v in args.items() if v is not None}
-    if op == "draft.msg":
+    if op in ("draft.msg", "telegram.reply"):
         if args.pop("stdin"):
             args["metin"] = _stdin(65536).decode()
+    if op == "telegram.reply":
+        code = args.pop("kod")
+        if code is not None:
+            args["n"] = await _number_for_code(code)
     if op == "draft.call":
         raw = args["parametre"]
         args["parametre"] = decode(_stdin(262144) if raw == "-" else raw.encode(), 262144, False)

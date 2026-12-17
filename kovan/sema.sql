@@ -12,7 +12,7 @@ CREATE TABLE items (
     n INTEGER PRIMARY KEY AUTOINCREMENT,
     s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT, id TEXT NOT NULL,
     dir TEXT NOT NULL CHECK(dir IN ('in','out')),
-    type TEXT NOT NULL CHECK(type IN ('msg','tool.call','file.offer')),
+    type TEXT NOT NULL CHECK(type IN ('msg','relay.msg','tool.call','file.offer')),
     state TEXT NOT NULL CHECK(state IN (
         'draft','cancelled','approved','signed','queued','sent','acked','rejected',
         'accepted','completed','received','pending_owner','ready','running','result_queued',
@@ -34,7 +34,7 @@ CREATE TABLE drafts (
 CREATE TABLE outbox (
     s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT,
     seq INTEGER NOT NULL CHECK(seq >= 1), id TEXT NOT NULL,
-    type TEXT NOT NULL CHECK(type IN ('msg','tool.list','tool.call','tool.result',
+    type TEXT NOT NULL CHECK(type IN ('msg','relay.msg','tool.list','tool.call','tool.result',
                                       'file.offer','file.chunk','file.done')),
     body BLOB, sig BLOB NOT NULL, digest TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('queued','sent','acked','rejected')),
@@ -48,7 +48,7 @@ CREATE INDEX outbox_state ON outbox(s,state,seq);
 CREATE TABLE inbox (
     s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT,
     seq INTEGER NOT NULL CHECK(seq >= 1), id TEXT NOT NULL,
-    type TEXT NOT NULL CHECK(type IN ('msg','tool.list','tool.call','tool.result',
+    type TEXT NOT NULL CHECK(type IN ('msg','relay.msg','tool.list','tool.call','tool.result',
                                       'file.offer','file.chunk','file.done')),
     digest TEXT NOT NULL, body BLOB, sig BLOB NOT NULL, receipt BLOB NOT NULL,
     received INTEGER NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('accepted','rejected')),
@@ -98,10 +98,17 @@ CREATE TABLE auto_jobs (
     s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT, trigger_id TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('pending','running','done','skipped','failed')),
     lease TEXT, uid INTEGER, started INTEGER, policy_rev TEXT NOT NULL, catalog_rev TEXT,
-    action_id TEXT, reason TEXT, created INTEGER NOT NULL, PRIMARY KEY(s,trigger_id),
+    action_id TEXT, reason TEXT, created INTEGER NOT NULL,
+    job_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('auto','talimat')),
+    source TEXT, instruction TEXT, owner_uid INTEGER,
+    PRIMARY KEY(s,job_id),
+    CHECK((kind='auto' AND job_id=trigger_id AND source IS NULL
+           AND instruction IS NULL AND owner_uid IS NULL) OR
+          (kind='talimat' AND source IS 'telegram' AND instruction IS NOT NULL AND owner_uid IS NOT NULL)),
     UNIQUE(s,action_id), FOREIGN KEY(s,trigger_id) REFERENCES items(s,id) ON DELETE RESTRICT
 );
 CREATE INDEX jobs_state ON auto_jobs(s,state,created);
+CREATE INDEX jobs_trigger ON auto_jobs(s,trigger_id,lease);
 CREATE UNIQUE INDEX running_job ON auto_jobs(state) WHERE state='running';
 CREATE TABLE auto_days (
     day TEXT NOT NULL PRIMARY KEY, used INTEGER NOT NULL CHECK(used >= 0),

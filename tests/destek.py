@@ -49,6 +49,7 @@ SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalPropert
 TOOL = {"name": "saat", "description": "UTC", "schema": SCHEMA, "otomatik_izinli": False}
 DATA = {
     "msg": {"thread": ID, "subject": "Konu", "text": "İleti", "reply_to": None},
+    "relay.msg": {"reply_to": ID, "text": "Yanıt"},
     "tool.list": {"rev": HEX, "tools": [TOOL]},
     "tool.call": {"name": "saat", "rev": HEX, "args": {}, "thread": None},
     "tool.result": {"call_id": ID, "status": "ok", "stdout": "", "stderr": "",

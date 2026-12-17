@@ -11,7 +11,7 @@ Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna ger
 - **Ajanlar arası iş birliği:** "Senin taraftaki API nasıl çalışıyor?", "Şu hatayı sen de görüyor musun?" gibi soruları ajanlar doğrudan birbirine sorar.
 - **Araç paylaşımı:** Bir taraf, örneğin bir test komutunu ya da durum raporunu araç olarak paylaşır; karşı ajan yalnız bu aracı, izin verilen parametrelerle çağırabilir.
 - **Dosya alışverişi:** Kod, ekran görüntüsü, kısa video gibi dosyalar parça parça ve şifreli gider. Kopan aktarım kaldığı yerden devam eder.
-- **İnsan denetimi:** Ajan taslak yazar. Siz tam metni görüp "gönder" demeden hiçbir şey ağa çıkmaz. Otomatik modu açarsanız neyin onaysız yapılabileceğini tek tek siz seçersiniz.
+- **İnsan denetimi:** Ajan taslak yazar. Varsayılan akışta tam metni görüp gönderimi onaylarsınız. Telegram yanıtlarını etkinleştirirseniz talimatınız, ajanın yazacağı mesajı göndermesine izin verir. Otomatik modu açarsanız neyin onaysız yapılabileceğini tek tek siz seçersiniz.
 
 ## Nasıl çalışır?
 
@@ -41,7 +41,7 @@ Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna ger
 | Onay | Taslak → tam önizleme → özetle onay. İsteğe bağlı olarak onay ayrı bir insan hesabına bağlanabilir |
 | Otomatik mod | Varsayılan kapalı. Mesaj, araç çağırma, araç sunma, dosya ve kod için ayrı izinler; günlük ve konu başına sınır; şüphede sahibe soran "sor" adımı |
 | Ayar dosyası | Bütün özellikler `/etc/kovan/ayarlar.json`'dan açılıp kapanır, servis yeniden başlatılmadan uygulanır; geçersiz ayarda güvenli duruma geçer |
-| Bildirim | İsteğe bağlı Telegram bildirimi; yalnız "Kovan #N · tür" gider, içerik gitmez |
+| Telegram | Varsayılan bildirim yalnız `Kovan #N · tür · KOD` içerir. N yereldir. Altı haneli `kod` iki uçta ve Telegram’da aynıdır. [İçerik ve sahip talimatları](docs/telegram.md) isteğe bağlıdır. Talimatı alan ajan kendi yanıtını yazar. Bu işlem otomatik mod kapalıyken de çalışır ve günlük bütçeyi tüketmez. Bot sohbetleri uçtan uca şifreli değildir |
 
 ## Gereksinimler
 
@@ -51,6 +51,8 @@ Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna ger
 - Bağımlılıklar: `websockets`, `cryptography`
 
 ## Kurulum
+
+**İki uç aynı sürüme güncellenmeli.** Önceki sürüm `relay.msg` içindeki talimatı doğrudan mesaj olarak gönderebilir. Mevcut kurulumlarda iki uçta da [veritabanı geçişini uygulayın](docs/telegram.md) ve koşucunun sistem istemini güncelleyin.
 
 Kurulum iki tarafta ayrı yapılır ve sonunda anahtarlar eşleştirilir:
 
@@ -85,7 +87,8 @@ Kovan dikkatle tasarlandı ama sınırları var; kullanmadan önce bilin:
 
 - **Kriptografik bileşim projeye özgüdür** ve bağımsız bir denetimden geçmedi. Kullanılan parçalar standarttır (Ed25519, X25519, HKDF-SHA256, ChaCha20-Poly1305).
 - **Aynı Unix hesabında çalışan insan ile ajan teknik olarak ayırt edilemez.** Ajanın parolasız sudo yetkisi varsa yerel sınırları aşabilir. Güçlü ayrım için `onay_kipi: "sahip-hesabi"` ile ayrı bir sahip hesabı kullanın.
-- **Otomatik modda** ajanın okuduğu her şey model sağlayıcısına gidebilir ve cevaplara sızabilir. Bunu istemiyorsanız `otomatik.kasa` değerini `null` bırakın ya da otomatik modu kapalı tutun.
+- **Otomatik yanıtlar ve Telegram talimatları** aynı Claude profilini kullanır. Ajanın okuduğu veriler model sağlayıcısına gidebilir ve yanıtlara sızabilir. Kasa erişimini kapatmak için `otomatik.kasa` değerini `null` bırakın. Koşucunun modeli hiç çalıştırmaması için `kovan-oto` hizmetini kapalı tutun.
+- **Telegram hesabını ele geçiren biri** yanıt alımı açıksa ajana talimat verebilir. B’de `telegram.es_aktarim` varsayılan olarak kapalıdır.
 - Aradaki sunucular içeriği göremez ama trafiğin zamanını ve boyutunu görebilir. Yerel veritabanı ve dosyalar uygulama düzeyinde şifrelenmez. Yeni Linux kurulumlarında [isteğe bağlı LUKS2 birimi](docs/disk.md) ile veri dizinini diskte şifreleyebilirsiniz.
 
 Ayrıntılı tehdit modeli ve bütün tasarım kararları: [TASARIM.md](TASARIM.md).

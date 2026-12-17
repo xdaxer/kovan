@@ -73,6 +73,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
         block = EXAMPLE.with_name("TASARIM.md").read_bytes().split(b"### 7.1 ")[1]
         original = block.split(b"```json\n")[1].split(b"```")[0]
         self.assertEqual(EXAMPLE.read_bytes(), original)
+        self.assertEqual(self.raw["telegram"], dict(acik=False, icerik=False, es_aktarim=False))
         self.assertEqual(self.raw["otomatik"]["konu_tur_siniri"], 10)
         self.assertIsNone(self.raw["otomatik"]["kasa"])
         cfg = self.load()
@@ -96,6 +97,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
             "onay_kipi": ["sahip-hesabi", "yanlis"], "otomatik.acik": [1, True],
             "otomatik.gunluk_sinir": [0, 100001, True], "otomatik.izinler.kod": [0, "false"],
             "otomatik.konu_tur_siniri": [-1, 1001, True, None],
+            "telegram.icerik": [1, "true", None], "telegram.es_aktarim": [0, "false", None],
             "otomatik.model": ["", "-x", "ç", "a"*81, "x/y"], "telegram.acik": [0],
             "dosya.azami_mib": [0, 4097], "dosya.parca_kib": [32, 96, 2048],
             "dosya.bosluk_mib": [63, 65537], "otomatik.kasa": ["", "/", "a", "/../", 1],

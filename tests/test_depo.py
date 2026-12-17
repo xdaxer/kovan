@@ -1,8 +1,9 @@
 import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
-from kovan.depo import Store
+from kovan.depo import Store, migrate_talimat
 from kovan.sozlesme import Fault
 from tests.destek import FakeClock, temp_root
 
@@ -85,3 +86,45 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(Fault, "storage"):
             Store.open(self.root, self.clock)
         self.assertFalse(self.path.exists())
+
+    def test_offline_instruction_upgrade(self):
+        self.store.close()
+        with closing(sqlite3.connect(self.path)) as db:
+            items = db.execute("SELECT sql FROM sqlite_master WHERE name='items'").fetchone()[0]
+            db.execute("DROP TABLE auto_jobs")
+            db.execute("DROP TABLE items")
+            db.execute(items.replace("'relay.msg',", ""))
+            db.executescript("""
+CREATE TABLE auto_jobs (
+    s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT, trigger_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','running','done','skipped','failed')),
+    lease TEXT, uid INTEGER, started INTEGER, policy_rev TEXT NOT NULL, catalog_rev TEXT,
+    action_id TEXT, reason TEXT, created INTEGER NOT NULL, PRIMARY KEY(s,trigger_id),
+    UNIQUE(s,action_id), FOREIGN KEY(s,trigger_id) REFERENCES items(s,id) ON DELETE RESTRICT
+);
+INSERT INTO streams VALUES('s','a','b','client',1,1,'active',NULL,0);
+INSERT INTO items(n,s,id,dir,type,state,thread,created,origin)
+    VALUES(8,'s','m','in','msg','accepted','m',0,'peer');
+INSERT INTO threads VALUES('s','m','Konu',0);
+INSERT INTO messages VALUES('s','m','m',NULL,'İleti');
+INSERT INTO auto_jobs(s,trigger_id,state,policy_rev,created) VALUES('s','m','pending','rev',0);
+UPDATE sqlite_sequence SET seq=12 WHERE name='items';
+""")
+        with self.assertRaisesRegex(Fault, "schema"):
+            Store.open(self.root, self.clock)
+        migrate_talimat(self.root)
+        backup = self.path.with_name("kovan.db.pre-t4")
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        with closing(sqlite3.connect(backup)) as db:
+            self.assertEqual(db.execute("SELECT trigger_id FROM auto_jobs").fetchone(), ("m",))
+        with closing(Store.open(self.root, self.clock)) as store:
+            def verify(tx):
+                self.assertEqual(tx.one("SELECT job_id,kind,state FROM auto_jobs", ()),
+                                 dict(job_id="m", kind="auto", state="pending"))
+                self.assertEqual(tx.one("SELECT n,text FROM items JOIN messages USING(s,id)", ()),
+                                 dict(n=8, text="İleti"))
+                tx.execute("""INSERT INTO items(s,id,dir,type,state,created,origin)
+                           VALUES('s','r','in','relay.msg','accepted',0,'peer')""", ())
+                self.assertEqual(tx.one("SELECT n FROM items WHERE id='r'", ()), dict(n=13))
+                self.assertFalse(tx.all("PRAGMA foreign_key_check", ()))
+            store.write(verify)

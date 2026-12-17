@@ -150,8 +150,55 @@ class DeliveryTests(Pair):
         with self.assertRaisesRegex(Fault, "conflict"):
             await self.a.receive(self.signed())
 
+    def old_queues(self, path, rejected_body=None):
+        from contextlib import closing
+        from kovan import depo
+
+        with closing(sqlite3.connect(path)) as db:
+            for table in ("inbox", "outbox"):
+                schema = depo._queue_schema(table).replace("'relay.msg',", "")
+                if rejected_body is not None:
+                    schema = schema.replace(" OR outcome='rejected'", "")
+                db.execute(f"ALTER TABLE {table} RENAME TO old_queue")
+                db.execute(schema)
+                if table == "inbox" and rejected_body is not None:
+                    db.execute("""INSERT INTO inbox SELECT s,seq,id,type,digest,coalesce(body,?),
+                               sig,receipt,received,outcome FROM old_queue""", (rejected_body,))
+                else:
+                    db.execute(f"INSERT INTO {table} SELECT * FROM old_queue")
+                db.execute("DROP TABLE old_queue")
+            db.execute("CREATE INDEX inbox_type ON inbox(s,type,seq)")
+            db.execute("CREATE INDEX outbox_state ON outbox(s,state,seq)")
+            db.commit()
+
+    async def test_offline_relay_upgrade(self):
+        from kovan import depo
+
+        record = self.signed()
+        ack = await self.a.receive(record)
+        queued = self.a.store.write(lambda tx: self.a.enqueue(tx, "tool.list", OTHER_ID,
+                                                              DATA["tool.list"]))
+        root = self.a.store.root
+        self.a.store.close()
+        path = root / "var/lib/kovan/kovan.db"
+        self.old_queues(path)
+        with self.assertRaisesRegex(Fault, "schema"):
+            Store.open(root, self.clock)
+        depo.migrate_relay(root)
+        self.assertEqual(path.with_name("kovan.db.pre-t2").stat().st_mode & 0o777, 0o600)
+        self.a = self.restart(self.a)
+        self.assertEqual(await self.a.receive(record), ack)
+        self.assertEqual(self.a.next_record(), queued)
+        relay = self.a.store.write(lambda tx: self.a.enqueue(tx, "relay.msg", str(uuid4()),
+                                                             DATA["relay.msg"]))
+        self.assertEqual(relay.body["seq"], 2)
+
+    async def test_relay_unknown_parent(self):
+        nack = await self.a.receive(self.signed("relay.msg"))
+        self.assertEqual(nack.body["data"]["code"], "unknown_ref")
+        self.assertEqual(self.one("SELECT rx_next FROM streams")["rx_next"], 2)
+
     async def test_f1_offline_inbox_upgrade(self):
-        from pathlib import Path
         from kovan import depo
         from kovan.protokol import canonical
 
@@ -162,18 +209,7 @@ class DeliveryTests(Pair):
         root = self.a.store.root
         self.a.store.close()
         path = root / "var/lib/kovan/kovan.db"
-        schema = Path(depo.__file__).with_name("sema.sql").read_text()
-        table = schema[schema.index("CREATE TABLE inbox"):schema.index("CREATE TABLE threads")]
-        db = sqlite3.connect(path)
-        try:
-            db.executescript("DROP INDEX inbox_type; ALTER TABLE inbox RENAME TO temp_inbox;"
-                             + table.replace(" OR outcome='rejected'", ""))
-            db.execute("""INSERT INTO inbox SELECT s,seq,id,type,digest,coalesce(body,?),
-                       sig,receipt,received,outcome FROM temp_inbox""", (canonical(record.body),))
-            db.execute("DROP TABLE temp_inbox")
-            db.commit()
-        finally:
-            db.close()
+        self.old_queues(path, canonical(record.body))
         with self.assertRaisesRegex(Fault, "schema"):
             Store.open(root, self.clock)
         depo.migrate_inbox(root)

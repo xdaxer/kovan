@@ -191,8 +191,9 @@ def _validate(raw, *, check_vault=True):
     _range(files["bosluk_mib"], 64, 65536, "dosya.bosluk_mib")
     _check(type(files["parca_kib"]) is int and files["parca_kib"] in (64, 128, 256, 512, 1024),
            "dosya.parca_kib")
-    _fields(telegram, "acik", "telegram")
-    _check(type(telegram["acik"]) is bool, "telegram.acik")
+    _fields(telegram, "acik icerik es_aktarim", "telegram")
+    for name, value in telegram.items():
+        _check(type(value) is bool, "telegram." + name)
 
 
 @dataclass(frozen=True)
@@ -403,7 +404,7 @@ def authorize(peer: Peer, op: str, cfg: Config) -> None:
             "cancel", "files", "config", "validate", "public",
         ):
             return
-        if "sahip" in active and op in ("approve", "fetch", "purge", "auto.resume"):
+        if "sahip" in active and op in ("approve", "fetch", "purge", "auto.resume", "telegram.reply"):
             if raw["onay_kipi"] == "ayni-hesap" or SYSTEM.gid("kovan-sahip") in groups:
                 return
     except (KeyError, OSError, ValueError, OverflowError):

@@ -7,7 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from kovan import cli
-from tests.destek import HEX, ID
+from tests.destek import HEX, ID, OTHER_ID
 from tests.test_ipc import UnixServer
 
 
@@ -77,7 +77,7 @@ class Commands(UnixServer):
         for command, op in cases:
             with self.subTest(command=command):
                 self.assertEqual(await self.command(*command.split(), "--json"), 0, self.out)
-                self.assertEqual(json.loads(self.out), dict(v=1, ok=True, data=self.result))
+                self.assertEqual(json.loads(self.out), dict(v=1, ok=True, data=dict(self.result, kod=ID[:6])))
                 self.assertEqual(self.calls[-1][0], op)
                 self.assertFalse(self.err)
 
@@ -89,6 +89,47 @@ class Commands(UnixServer):
         self.assertTrue(self.calls[-1][1]["otomatik"])
         self.assertEqual(await self.command("taslak", "mesaj", "--baslik", "a",
                                            "--stdin", stdin=b"\xff"), 2)
+
+    async def test_telegram_stdin_only(self):
+        cmd = ["telegram-yanit", "--kimden", "sahip", "--n"]
+        for suffix in (["1"], ["1", "--metin", "mesaj"], ["0", "--stdin"],
+                       [ID, "--stdin"]):
+            self.assertEqual(await self.command(*cmd, *suffix, stdin=b"metin"), 2)
+        self.assertEqual(await self.command(*cmd, "1", "--stdin", stdin=b"\xff"), 2)
+        self.assertEqual(await self.command(*cmd, "1", "--stdin", stdin=b"x"*65537), 8)
+        self.assertFalse(self.calls)
+
+    async def test_code_errors(self):
+        cmd = ["--json", "telegram-yanit", "--kimden", "sahip", "--stdin"]
+        for options in ([], ["--kod", "abc"], ["--kod", "zz1234"],
+                        ["--kod", "000000", "--n", "1"]):
+            self.assertEqual(await self.command(*cmd, *options, stdin=b"x"), 2)
+        self.assertFalse(self.calls)
+        self.result = dict(items=[dict(n=1, id=ID, type="msg"),
+                                  dict(n=2, id=OTHER_ID, type="msg")], next=None)
+        for code, status, error in (("abcdef", 4, "not_found"), ("000000", 5, "conflict")):
+            self.assertEqual(await self.command(*cmd, "--kod", code, stdin=b"x"), status)
+            self.assertEqual(json.loads(self.out)["error"], dict(code=error, field="kod"))
+        self.assertEqual([op for op, _ in self.calls], ["read", "read"])
+
+    async def test_code_collision_across_pages(self):
+        pages = [dict(items=[dict(n=1, id=ID, type="msg")], next=1),
+                 dict(items=[dict(n=2, id=OTHER_ID, type="file.offer")], next=None)]
+        with patch.object(cli.ipc, "call", side_effect=pages) as call:
+            with self.assertRaises(cli.Fault) as raised:
+                await cli._number_for_code("000000")
+        self.assertEqual(raised.exception.code, "conflict")
+        self.assertEqual([c.args[1]["sonra"] for c in call.await_args_list], [0, 1])
+
+    async def test_list_code(self):
+        item = dict(n=1, id=ID, type="file.offer", dir="in")
+        self.result = dict(items=[item], next=None)
+        for cmd in (["oku", "--isaretleme"], ["dosya", "liste"]):
+            self.assertEqual(await self.command(*cmd, "--json"), 0)
+            self.assertEqual(json.loads(self.out)["data"]["items"], [dict(item, kod=ID[:6])])
+            self.assertEqual(await self.command(*cmd), 0)
+            self.assertIn("items[0].kod", self.out)
+            self.assertIn(ID[:6], self.out)
 
     async def test_mark(self):
         self.result = dict(items=[dict(n=3, version=5, dir="in"),

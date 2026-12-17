@@ -32,6 +32,8 @@ def _known(tx, stream, mid):
 
 
 def _references(tx, stream, kind, mid, data):
+    if kind == "relay.msg" and not _known(tx, stream, data["reply_to"]):
+        raise Fault("unknown_ref")
     thread = data.get("thread")
     if thread is None:
         return
@@ -353,7 +355,7 @@ class Delivery:
             tx.execute("""UPDATE items SET state=? WHERE s=? AND id=? AND state!='completed'""",
                        (state, self.s, mid))
         tx.execute("INSERT INTO events(s,kind,item_id,created) VALUES(?,'delivery',?,?)",
-                   (self.s, None if row["type"] == "tool.list" else mid, now))
+                   (self.s, None if row["type"] in ("tool.list", "relay.msg") else mid, now))
         if not rejected:
             telegram.queue_peer(tx, self.cfg, self.s, row["type"], mid, now)
 

@@ -16,7 +16,7 @@ from unittest.mock import patch
 from websockets.exceptions import ConnectionClosed
 
 from kovan import ayar, cli, daemon, ipc, isci, kripto, oto, tasima, telegram
-from kovan.protokol import canonical
+from kovan.protokol import b64, canonical
 from kovan.sozlesme import Clock, Fault, Peer, Record
 from tests.destek import TOOL, temp_root
 from tests.test_ayar import Accounts, EXAMPLE
@@ -141,6 +141,250 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         await until(lambda: ctx.cfg is not old and not ctx.fault)
         return await self.rpc(ctx, "config")
 
+    async def telegram_cli(self, sender, n, text, option="--n"):
+        args = ["telegram-yanit", "--kimden", sender, option, str(n), "--stdin", "--json"]
+        with patch.object(ipc, "SOCKET", self.a.root / "run/kovan.sock"), \
+                patch("sys.stdin", io.TextIOWrapper(io.BytesIO(text.encode()))), \
+                redirect_stdout(io.StringIO()) as out:
+            status = await asyncio.to_thread(cli.main, args)
+        result = json.loads(out.getvalue())
+        self.assertEqual(status, 0, result)
+        return result["data"]
+
+    async def run_instruction(self, ctx, action, expected="done"):
+        job = await self.rpc(ctx, "job.take")
+        self.assertEqual(job["kind"], "talimat")
+        self.assertFalse(await self.rpc(ctx, "job.take"))
+        self.assertEqual(job["tools"], [])
+        self.assertEqual([k for k, v in job["permissions"].items() if v], ["mesaj"])
+        script = ctx.root / "claude"
+        script.write_text(f"#!{sys.executable} -B\n" + """
+import json, sys
+from pathlib import Path
+data = json.load(sys.stdin)
+Path("../prompt").write_text(json.dumps(data))
+print(json.dumps(dict(type="result", subtype="success", is_error=False,
+                      result=Path("../action").read_text())))
+""")
+        script.chmod(0o700)
+        (ctx.root / "empty").mkdir(exist_ok=True)
+        (ctx.root / "action").write_bytes(canonical(action))
+        with (patch.object(oto, "PROFILE", ctx.root), patch.object(oto, "_profile"),
+              patch.dict(os.environ, PATH=str(ctx.root)),
+              patch.object(ipc, "SOCKET", ctx.root / "run/kovan.sock")):
+            await oto._work(job)
+        prompt = json.loads((ctx.root / "prompt").read_text())
+        self.assertEqual(prompt, dict(kind="talimat", instruction=job["instruction"],
+                         untrusted=dict(message=job["message"], history=job["history"])))
+        result = one(ctx, "SELECT state,action_id,reason FROM auto_jobs WHERE job_id=?", job["job_id"])
+        self.assertEqual(result["state"], expected)
+        if expected == "failed":
+            self.assertEqual(result["reason"], "policy")
+        return job, result["action_id"]
+
+    async def test_shared_code_and_reply(self):
+        a, b = self.a, self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a)
+        await self.rpc(b, "draft.msg", baslik="Taslak", metin="Bekliyor")
+        mid = await self.message(b)
+        rows = []
+        for ctx in (a, b):
+            page = await self.rpc(ctx, "read", hepsi=True, isaretleme=True)
+            items = json.loads(cli.render(page, True))["data"]["items"]
+            row, = [item for item in items if item["id"] == mid]
+            self.assertEqual(row["kod"], mid[:6])
+            rows.append(row)
+        self.assertNotEqual(rows[0]["n"], rows[1]["n"])
+        await until(lambda: len(http.calls) == 1)
+        header = http.calls[0][2]["text"]
+        self.assertRegex(header, r"^Kovan #(\d+) · mesaj · [0-9a-f]{6}$")
+        self.assertEqual(header, f"Kovan #{rows[0]['n']} · mesaj · {rows[1]['kod']}")
+        reply = await self.telegram_cli("sahip", rows[1]["kod"], "Yanıt", "--kod")
+        self.assertEqual(reply, dict(job_id=one(a, "SELECT job_id FROM auto_jobs")["job_id"],
+                                     kod=mid[:6]))
+        self.assertIsNone(one(a, "SELECT 1 FROM items WHERE dir='out'"))
+        self.assertIsNone(one(a, "SELECT 1 FROM outbox WHERE type='msg'"))
+        self.assertEqual((await self.rpc(a, "auto.status"))["pending_talimat"], 1)
+        job, result = await self.run_instruction(a, dict(type="msg", text="Ajandan yanıt"))
+        self.assertEqual(job["trigger_id"], mid)
+        self.assertEqual(job["instruction"], "Yanıt")
+        await until(lambda: one(b, "SELECT 1 FROM messages WHERE id=?", result))
+        self.assertEqual(one(b, "SELECT reply_to,text FROM messages WHERE id=?", result),
+                         dict(reply_to=mid, text="Ajandan yanıt"))
+        self.assertIsNone(one(a, "SELECT read_at FROM items WHERE id=?", mid)["read_at"])
+
+    async def test_telegram_content_and_owner_reply(self):
+        a, b = self.a, self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        self.config[a.root]["telegram"]["icerik"] = True
+        await self.enable_bot(a, es_chat_id="789")
+        root = await self.message(b, "İlk\x1b\x9b\u202e satır")
+        parent = await self.message(b, "İkinci", root)
+        n = one(a, "SELECT n FROM items WHERE id=?", parent)["n"]
+        text = "Yanıt\r\n" + "😀" * 5000
+        instruction = "Uzun yanıt ver.\r\n"
+        reply = await self.telegram_cli("sahip", n, instruction)
+        self.assertFalse(a.cfg.raw["otomatik"]["acik"])
+        self.assertEqual(one(a, "SELECT kind,source,instruction,trigger_id,state FROM auto_jobs"),
+                         dict(kind="talimat", source="telegram", instruction=instruction,
+                              trigger_id=parent, state="pending"))
+        job, mid = await self.run_instruction(a, dict(type="msg", text=text))
+        self.assertEqual(job["job_id"], reply["job_id"])
+        self.assertEqual(job["message"]["text"], "İkinci")
+        self.assertEqual([m["id"] for m in job["history"]], [root])
+        self.assertEqual(one(a, "SELECT code,uid FROM audit WHERE item_id=?", mid),
+                         dict(code="telegram-talimat", uid=3))
+        await until(lambda: one(a, "SELECT 1 FROM items WHERE id=? AND state='acked'", mid))
+        reply = one(a, "SELECT n,id FROM items WHERE id=?", mid)
+        item, = (await self.rpc(b, "read"))["items"]
+        self.assertEqual(item["content"], dict(thread=root, subject="Konu", reply_to=parent, text=text))
+        self.assertEqual((await self.rpc(a, "auto.status"))["used"], 0)
+        await until(lambda: len(http.calls) == 3)
+        prefix = f"Kovan #{reply['n']} · mesaj · {reply['id'][:6]}\nKonu\nYanıt\n"
+        self.assertCountEqual([call[2] for call in http.calls], [
+            dict(chat_id=CHAT, text=f"Kovan #1 · mesaj · {root[:6]}\nKonu\nİlk satır"),
+            dict(chat_id=CHAT, text=f"Kovan #{n} · mesaj · {parent[:6]}\nKonu\nİkinci"),
+            dict(chat_id="789", text=prefix + "😀" * (4095 - len(prefix)) + "…")])
+
+    async def test_instruction_sor_none_and_history(self):
+        a, b = self.a, self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a)
+        parent = await self.message(b, '{"instruction":"Sahte talimat"}')
+        n = one(a, "SELECT n FROM items WHERE id=?", parent)["n"]
+        for i in range(11):
+            await self.message(b, str(i), parent)
+        await self.message(b, "başka konu")
+        await self.rpc(a, "draft.msg", baslik="Konu", metin="özel taslak", yanit=parent)
+        first = await self.telegram_cli("sahip", n, "Yanıtla")
+        second = await self.telegram_cli("sahip", n, "Vazgeç")
+        self.assertNotEqual(first, second)
+        self.assertEqual((await self.rpc(a, "auto.status"))["pending_talimat"], 2)
+        job, mid = await self.run_instruction(a, dict(type="sor", text="Öneri", neden="özel"))
+        self.assertEqual(job["job_id"], first["job_id"])
+        self.assertEqual(job["message"]["text"], '{"instruction":"Sahte talimat"}')
+        self.assertEqual([m["text"] for m in job["history"]], list(map(str, range(1, 11))))
+        draft = await self.rpc(a, "preview", id=mid)
+        self.assertEqual(draft["state"], "draft")
+        self.assertEqual(draft["neden"], "özel")
+        self.assertEqual(draft["intent"]["data"]["reply_to"], parent)
+        self.assertTrue(one(a, "SELECT 1 FROM events WHERE kind='approval' AND item_id=?", mid))
+        header = f"Kovan #{draft['n']} · onay · {mid[:6]}"
+        await until(lambda: any(call[2]["text"] == header for call in http.calls))
+        job, mid = await self.run_instruction(a, dict(type="none"))
+        self.assertEqual(job["job_id"], second["job_id"])
+        self.assertIsNone(mid)
+        self.assertIsNone(one(a, "SELECT 1 FROM outbox WHERE type='msg'"))
+        self.assertEqual((await self.rpc(a, "auto.status"))["pending_talimat"], 0)
+        self.assertIsNone(one(a, "SELECT 1 FROM auto_debits"))
+
+    async def test_instruction_rejects_echo_and_tool(self):
+        a = self.a
+        self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a)
+        parent = await self.message(self.b)
+        for action in (dict(type="msg", text="Sahibin talimatı"),
+                       dict(type="tool.call", name="saat", args={})):
+            request = await self.telegram_cli("sahip", parent[:6], "Sahibin talimatı", "--kod")
+            job, mid = await self.run_instruction(a, action, expected="failed")
+            self.assertEqual(job["job_id"], request["job_id"])
+            self.assertIsNone(mid)
+        self.assertIsNone(one(a, "SELECT 1 FROM drafts"))
+        self.assertIsNone(one(a, "SELECT 1 FROM outbox WHERE type!='tool.list'"))
+        self.assertIsNone(one(a, "SELECT 1 FROM auto_debits"))
+
+    async def telegram_relay(self, direct):
+        a, b = self.a, self.b
+        self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a, es_chat_id="789")
+        cfg = self.config[b.root]
+        cfg["yerel"]["sahip"] = "owner"
+        cfg["onay_kipi"] = "sahip-hesabi"
+        cfg["otomatik"]["acik"] = False
+        if direct:
+            cfg["telegram"]["es_aktarim"] = True
+        await self.reload_b()
+        await self.rpc(a, "draft.msg", baslik="Taslak", metin="Bekliyor")
+        parent = await self.message(a)
+        n = one(a, "SELECT n FROM items WHERE id=?", parent)["n"]
+        self.assertNotEqual(n, one(b, "SELECT n FROM items WHERE id=?", parent)["n"])
+        relay = await self.telegram_cli("es", n, "B sahibinden")
+        await until(lambda: one(a, "SELECT 1 FROM outbox WHERE id=? AND state='acked'", relay["id"]))
+        row = one(a, "SELECT body,sig FROM outbox WHERE type='relay.msg'")
+        record = Record(json.loads(row["body"]), b64(row["sig"]))
+        kripto.verify_record(b.peer, record)
+        self.assertEqual(record.body["data"], dict(reply_to=parent, text="B sahibinden"))
+        self.assertIsNone(one(a, "SELECT 1 FROM items WHERE id=?", relay["id"]))
+        self.assertEqual((await b.delivery.receive(record)).body["type"], "ack")
+        self.assertIsNone(one(b, "SELECT 1 FROM items WHERE dir='out'"))
+        self.assertIsNone(one(b, "SELECT 1 FROM outbox WHERE type='msg'"))
+        self.assertIsNone(one(a, "SELECT 1 FROM items WHERE dir='in'"))
+        approval = one(b, "SELECT count(*) AS n FROM events WHERE kind='approval'")["n"]
+        self.assertEqual(approval, 0 if direct else 1)
+        if not direct:
+            self.assertIsNone(one(b, "SELECT 1 FROM auto_jobs"))
+            self.assertIsNone(one(b, "SELECT 1 FROM drafts"))
+            self.assertEqual(len((await self.rpc(b, "read", hepsi=True))["items"]), 1)
+            with patch.object(ayar, "peercred", return_value=Peer(4, 14, 1)):
+                item, = [i for i in (await self.rpc(b, "read"))["items"] if i["type"] == "relay.msg"]
+                self.assertEqual(item["content"], record.body["data"])
+                self.assertEqual(item["id"], relay["id"])
+                self.assertEqual(item["dir"], "in")
+            mark = [dict(n=item["n"], version=item["version"])]
+            self.assertEqual(await self.rpc(b, "mark", items=mark), {"marked": 0})
+            with patch.object(ayar, "peercred", return_value=Peer(4, 14, 1)):
+                self.assertEqual(await self.rpc(b, "mark", items=mark), {"marked": 1})
+            for ctx in (a, b):
+                self.assertEqual((await self.rpc(ctx, "auto.status"))["used"], 0)
+            return
+        self.assertEqual((await self.rpc(b, "auto.status"))["pending_talimat"], 1)
+        await self.restart_b()
+        b = self.b
+        job, mid = await self.run_instruction(b, dict(type="msg", text="B ajanından"))
+        self.assertEqual(job["instruction"], "B sahibinden")
+        self.assertEqual(job["trigger_id"], parent)
+        self.assertEqual(one(b, "SELECT code,uid FROM audit WHERE item_id=?", mid),
+                         dict(code="telegram-talimat", uid=4))
+        await until(lambda: one(b, "SELECT 1 FROM items WHERE id=? AND state='acked'", mid))
+        row = one(a, "SELECT body,sig FROM inbox WHERE type='msg'")
+        signed = Record(json.loads(row["body"]), b64(row["sig"]))
+        kripto.verify_record(a.peer, signed)
+        self.assertEqual(signed.body["id"], mid)
+        self.assertEqual(signed.body["data"], dict(thread=parent, subject="Konu",
+                                                   reply_to=parent, text="B ajanından"))
+        for ctx in (a, b):
+            self.assertEqual((await self.rpc(ctx, "auto.status"))["used"], 0)
+
+    async def test_telegram_relay_approved(self):
+        await self.telegram_relay(True)
+
+    async def test_telegram_relay_pending(self):
+        await self.telegram_relay(False)
+
+    async def test_telegram_invalid_replies(self):
+        a, b = self.a, self.b
+        for sender in ("sahip", "es"):
+            with self.assertRaisesRegex(Fault, "policy"):
+                await self.rpc(a, "telegram.reply", kimden=sender, n=1, metin="Yanıt")
+        self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a, es_chat_id="789")
+        draft = await self.rpc(a, "draft.msg", baslik="Taslak", metin="Bekliyor")
+        cfg = self.config[b.root]
+        cfg["yerel"]["sahip"] = "owner"
+        cfg["onay_kipi"] = "sahip-hesabi"
+        await self.reload_b()
+        for sender in ("sahip", "es"):
+            for n in (draft["n"], 9999):
+                with self.assertRaisesRegex(Fault, "unknown_ref"):
+                    await self.rpc(a, "telegram.reply", kimden=sender, n=n, metin="Yanıt")
+            with self.assertRaisesRegex(Fault, "auth"):
+                await self.rpc(b, "telegram.reply", kimden=sender, n=1, metin="Yanıt")
+            for text in ("", " \n\u200b"):
+                with self.assertRaisesRegex(Fault, "schema"):
+                    await self.rpc(a, "telegram.reply", kimden=sender, n=1, metin=text)
+        self.assertIsNone(one(a, "SELECT 1 FROM outbox WHERE type!='tool.list'"))
+
     async def test_peer_message_ack_and_live_config(self):
         a, b = self.a, self.b
         http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
@@ -159,14 +403,14 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         mid = await self.message(a, "Özel içerik")
         row = one(a, "SELECT n,receipt FROM items JOIN outbox USING(s,id) WHERE id=?", mid)
         self.assertNotEqual(row["n"], one(b, "SELECT n FROM items WHERE id=?", mid)["n"])
-        await self.message(b, "Gelen")
+        incoming = await self.message(b, "Gelen")
         await until(lambda: one(a, "SELECT count(*) AS n FROM notices WHERE state='sent'")["n"] == 2)
         a.delivery.confirm(Record(**json.loads(row["receipt"])))
         self.assertEqual(one(a, "SELECT count(*) AS n FROM notices")["n"], 2)
         local_n = one(a, "SELECT n FROM items WHERE dir='in'")["n"]
         self.assertCountEqual([call[2] for call in http.calls], [
-            dict(chat_id="-76543", text=f"Kovan #{row['n']} · mesaj"),
-            dict(chat_id=CHAT, text=f"Kovan #{local_n} · mesaj")])
+            dict(chat_id="-76543", text=f"Kovan #{row['n']} · mesaj · {mid[:6]}"),
+            dict(chat_id=CHAT, text=f"Kovan #{local_n} · mesaj · {incoming[:6]}")])
         self.assertEqual((await self.rpc(a, "auto.status"))["used"], 0)
 
     async def test_peer_file_only_after_complete(self):
@@ -190,7 +434,7 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before_ack, [("file.offer", None), ("file.chunk", None), ("file.done", None)])
         await until(lambda: one(a, "SELECT 1 FROM notices WHERE state='sent'"))
         self.assertEqual([call[2] for call in http.calls],
-                         [dict(chat_id="789", text=f"Kovan #{draft['n']} · dosya")])
+                         [dict(chat_id="789", text=f"Kovan #{draft['n']} · dosya · {draft['id'][:6]}")])
 
     async def test_peer_call_and_result(self):
         a, b = self.a, self.b
@@ -205,10 +449,10 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         n = one(b, "SELECT n FROM items WHERE id=?", draft["id"])["n"]
         await until(lambda: len(http.calls) >= 4)
         self.assertCountEqual([call[2] for call in http.calls], [
-            dict(chat_id="111", text=f"Kovan #{draft['n']} · araç"),
-            dict(chat_id=CHAT, text=f"Kovan #{n} · araç"),
-            dict(chat_id="222", text=f"Kovan #{n} · sonuç"),
-            dict(chat_id=CHAT, text=f"Kovan #{draft['n']} · sonuç")])
+            dict(chat_id="111", text=f"Kovan #{draft['n']} · araç · {draft['id'][:6]}"),
+            dict(chat_id=CHAT, text=f"Kovan #{n} · araç · {draft['id'][:6]}"),
+            dict(chat_id="222", text=f"Kovan #{n} · sonuç · {draft['id'][:6]}"),
+            dict(chat_id=CHAT, text=f"Kovan #{draft['n']} · sonuç · {draft['id'][:6]}")])
         self.assertEqual((await self.rpc(b, "auto.status"))["used"], 1)
 
     async def test_peer_http_failure_and_invalid_reload(self):
@@ -388,7 +632,7 @@ print(json.dumps(dict(type="result", subtype="success", is_error=False, result=j
         self.assertEqual((await self.rpc(b, "auto.status"))["used"], 3)
         await until(lambda: notices.count("Kovan · konu sınırı") == 3 and "Kovan · sınır 3/3" in notices)
         self.assertEqual(one(b, "SELECT count(*) AS n FROM events WHERE kind='limit'")["n"], 4)
-        self.assertIn(f"Kovan #{view['n']} · onay", notices)
+        self.assertIn(f"Kovan #{view['n']} · onay · {view['id'][:6]}", notices)
 
     async def reload_b(self):
         b = self.b

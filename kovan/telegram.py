@@ -5,9 +5,11 @@ import http.client
 import json
 import ssl
 import time
+import unicodedata
+from uuid import UUID
 
 from . import ayar
-from .protokol import canonical
+from .protokol import canonical, decode
 from .sozlesme import SCHEMA, Context, Fault
 
 _LABELS = {"message": "mesaj", "call": "araç", "result": "sonuç",
@@ -16,6 +18,13 @@ _PEER_KINDS = {"msg": "message", "tool.call": "call", "tool.result": "result",
                "file.done": "file"}
 _DELAYS = (5, 30, 300)
 _TIMEOUT = 5
+
+
+def short_code(item_id: str) -> str:
+    try:
+        return UUID(item_id).hex[:6]
+    except (ValueError, TypeError, AttributeError):
+        raise Fault(SCHEMA, "id") from None
 
 
 def format_notice(kind: str, n: int, limit: int | None) -> str:
@@ -28,6 +37,34 @@ def format_notice(kind: str, n: int, limit: int | None) -> str:
     if kind in _LABELS and limit is None:
         return f"Kovan #{n} · {_LABELS[kind]}"
     raise Fault(SCHEMA)
+
+
+def _content(tx, kind, n):
+    if kind == "message":
+        row = tx.one("""SELECT t.subject,m.text FROM items i JOIN messages m USING(s,id)
+                      JOIN threads t ON t.s=m.s AND t.id=m.thread WHERE i.n=?""", (n,))
+        if row:
+            return f"{row['subject']}\n{row['text']}"
+    elif kind == "file":
+        row = tx.one("SELECT name,size FROM items JOIN files USING(s,id) WHERE n=?", (n,))
+        if row:
+            return f"{row['name']} · {row['size']} bayt"
+    elif kind in ("call", "result"):
+        row = tx.one("SELECT name,args,result FROM items JOIN calls USING(s,id) WHERE n=?", (n,))
+        if row and kind == "call":
+            return f"{row['name']}\n{row['args'].decode()}"
+        if row and row["result"]:
+            result = decode(row["result"], 262144)
+            code = result["exit"] if result["exit"] is not None else "null"
+            return f"{result['status']} · çıkış {code}\n{result['stdout']}"
+    raise Fault(SCHEMA)
+
+
+def _with_content(header, content):
+    clean = "".join(c for c in content if c == "\n" or
+                    unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
+    text = header + "\n" + clean
+    return text if len(text) <= 4096 else text[:4095] + "…"
 
 
 def queue_peer(tx, cfg, stream, record_type, item_id, now):
@@ -78,8 +115,9 @@ def _post(root, text, deadline, peer):
 async def _once(ctx):
     now = ctx.clock.wall_ms()
     row = ctx.store.write(lambda tx: tx.one("""
-        SELECT n.key, n.kind, n.item_n, n.tries, d.used
+        SELECT n.key, n.kind, n.item_n, n.tries, d.used, i.id
         FROM notices AS n LEFT JOIN auto_days AS d ON d.day=n.day
+        LEFT JOIN items AS i ON i.n=n.item_n
         WHERE n.state='pending' AND n.retry_at<=?
         ORDER BY n.retry_at, n.key LIMIT 1""", (now,)))
     if row is None:
@@ -93,6 +131,11 @@ async def _once(ctx):
         else:
             n, limit = row["item_n"], None
         text = format_notice(row["kind"], n, limit)
+        if row["kind"] in _LABELS:
+            text += " · " + short_code(row["id"])
+        if ctx.cfg.raw["telegram"].get("icerik") and row["kind"] in _PEER_KINDS.values():
+            content = ctx.store.write(lambda tx: _content(tx, row["kind"], n))
+            text = _with_content(text, content)
         deadline = time.monotonic() + _TIMEOUT
         state = await asyncio.wait_for(
             asyncio.to_thread(_post, ctx.root, text, deadline, peer), _TIMEOUT)
