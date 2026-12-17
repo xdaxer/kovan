@@ -1,0 +1,195 @@
+import asyncio
+import io
+import json
+import os
+import shlex
+import sys
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from kovan import oto
+from kovan.sozlesme import Fault
+from tests.destek import DATA, HEX, ID, temp_root
+
+BASE = Path(__file__).resolve().parents[1]
+
+
+class Hook(unittest.TestCase):
+    def test_deploy(self):
+        design = (BASE/"TASARIM.md").read_text()
+        prompt = design.split("### 9.5 Sistem istemi\n\n")[1].split("\n\n")[0]
+        self.assertEqual((BASE/"deploy/oto/system.txt").read_text(),
+                         "\n".join(line[2:] for line in prompt.splitlines())+"\n")
+        settings = json.loads((BASE/"deploy/oto/settings.json").read_text())
+        self.assertEqual(settings, {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+            dict(type="command", command="/opt/kovan/venv/bin/kovan-oto --izin-denetle", timeout=5)
+        ]}]}})
+        fence = chr(96)*3
+        command = design.split("### 9.4 ")[1].split(fence+"text\n")[1].split(fence)[0]
+        self.assertEqual(oto._argv("opus", "/home/daxer/Documents/ventaOS"),
+                         shlex.split(command.replace("\\\n", "")))
+        args = oto._argv("opus", None)
+        self.assertNotIn("--add-dir", args)
+        self.assertNotIn("Read", args)
+        self.assertEqual(args[args.index("--tools")+1], "Bash")
+
+    def test_commands(self):
+        for cmd in oto.COMMANDS:
+            def bash(command, **args):
+                return oto.check_tool(dict(tool_name="Bash", tool_input=dict(command=command, **args)), None)
+            self.assertTrue(bash(cmd))
+            self.assertFalse(bash(cmd, run_in_background=True))
+            for extra in (" ", "\n", " | x", " >out", " && x", " --help", ";x", "&"):
+                self.assertFalse(bash(cmd+extra))
+            self.assertFalse(bash("PATH=/tmp " + cmd))
+        for name in ("Write", "Edit", "NotebookEdit", "Agent", "mcp__x", "WebFetch", "X"):
+            self.assertFalse(oto.check_tool(dict(tool_name=name, tool_input={}), None))
+
+    def test_paths(self):
+        with temp_root() as root:
+            vault = root/"vault"
+            vault.mkdir()
+            (vault/"file").touch()
+            (vault/".git").mkdir()
+            (vault/".git/config").touch()
+            (vault/"symlink").symlink_to(vault/"file")
+            (vault/"alias").symlink_to(vault)
+            def check(name, **args):
+                return oto.check_tool(dict(tool_name=name, tool_input=args), vault)
+            self.assertTrue(check("Read", file_path=str(vault/"file")))
+            for path in (vault/"../vault/file", vault/"alias/file", vault/"symlink",
+                         vault/".git/config", root/"file", "file", str(vault)+"//file"):
+                self.assertFalse(check("Read", file_path=str(path)), path)
+            self.assertTrue(check("Glob", path=str(vault), pattern="**/*.md"))
+            self.assertTrue(check("Grep", path=str(vault), pattern="abc"))
+            self.assertFalse(check("Grep", path=str(vault), pattern="abc", follow=True))
+            for pattern in ("../x", "/x", "x/../a", ".git/*", "{..,x}/*"):
+                self.assertFalse(check("Glob", path=str(vault), pattern=pattern))
+            self.assertFalse(oto.check_tool(dict(tool_name="Read",
+                             tool_input={"file_path": str(vault/"file")}), None))
+
+    def test_explicit_deny(self):
+        for raw in (b"x", b"{}", b'{"tool_name":"Bash","tool_input":{"command":"id"}}'):
+            out = io.StringIO()
+            with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))), redirect_stdout(out), \
+                    patch("sys.argv", ["kovan-oto", "--izin-denetle"]):
+                self.assertEqual(oto.main(), 0)
+            self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_lock(self):
+        with temp_root() as root:
+            with oto.runner_lock(root):
+                with self.assertRaisesRegex(Fault, "busy"), oto.runner_lock(root):
+                    self.fail("iki koşucu")
+            with oto.runner_lock(root):
+                self.assertEqual((root/"kovan-oto.lock").stat().st_mode & 0o777, 0o600)
+
+
+class Runner(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = stack.enter_context(temp_root())
+        self.program = self.root/"claude"
+        (self.root/"empty").mkdir()
+        stack.enter_context(patch.dict(os.environ, dict(PATH=str(self.root), BASH_ENV="secret",
+                                                       KOVAN_SECRET="secret"), clear=True))
+        stack.enter_context(patch.object(oto, "PROFILE", self.root))
+        stack.enter_context(patch.object(oto, "_profile"))
+        self.job = dict(lease="secret", trigger_id=ID, policy_rev=HEX, model="opus", kasa=None,
+                        permissions={"mesaj": True}, message=DATA["msg"], tools=[])
+
+    def fake(self, script):
+        self.program.write_text(f"#!{sys.executable} -B\n" + """
+import os, sys, json, time
+data = json.load(sys.stdin)
+assert set(data) == {"message","permissions","tools"}
+assert "secret" not in repr(os.environ) + repr(data) + repr(sys.argv)
+assert "İleti" not in repr(sys.argv)
+assert os.path.basename(os.getcwd()) == "empty"
+""" + script)
+        self.program.chmod(0o700)
+
+    def respond(self, result, error=False):
+        doc = dict(type="result", subtype="success", is_error=error, result=result, total_cost_usd=0.01)
+        self.fake(f"print({json.dumps(doc)!r})")
+
+    async def test_actions(self):
+        for action in (dict(type="none"), dict(type="msg", text="öneri"),
+                       dict(type="sor", text="öneri", neden="özel"),
+                       {"type": "tool.call", "name": "saat", "args": {}}):
+            self.respond(json.dumps(action))
+            with patch.object(oto.ipc, "call", AsyncMock()) as rpc:
+                await oto._work(self.job)
+                rpc.assert_awaited_once_with("job.finish", dict(
+                    lease="secret", trigger_id=ID, policy_rev=HEX, action=action))
+
+    async def test_malformed(self):
+        for data in ('{"type":"none"}{}', '{"type":"none","type":"none"}', '[]', 'x',
+                     '{"type":"sor","text":"x"}', '{"type":"msg","text":"x","path":"/"}',
+                     '{"type":"tool.call","name":"x","args":[]}', '{"type":"file"}'):
+            self.respond(data)
+            with patch.object(oto.ipc, "call", AsyncMock()) as rpc:
+                await oto._work(self.job)
+                rpc.assert_awaited_once_with("job.fail", dict(lease="secret", trigger_id=ID, code="schema"))
+        self.respond('{"type":"none"}', error=True)
+        with self.assertRaises(Fault):
+            await oto.invoke(self.job)
+
+    async def test_timeout(self):
+        self.fake("time.sleep(30)")
+        self.assertEqual(oto.TIMEOUT, 600)
+        with patch.object(oto, "TIMEOUT", 0.1), self.assertRaisesRegex(Fault, "timeout"):
+            await asyncio.wait_for(oto.invoke(self.job), 3)
+
+    async def test_overflow(self):
+        for stream, size in (("stdout", 1048577), ("stderr", 65537)):
+            self.fake(f"sys.{stream}.write('x'*{size})\nsys.{stream}.flush()\ntime.sleep(30)")
+            with self.assertRaisesRegex(Fault, "too_large"):
+                await asyncio.wait_for(oto.invoke(self.job), 3)
+
+    async def test_policy_interrupts_running_model(self):
+        from contextlib import asynccontextmanager
+        from kovan.sozlesme import Event
+
+        self.fake("open('started','w').close()\ntime.sleep(30)")
+        events = asyncio.Queue()
+        completed = asyncio.Event()
+        trace = []
+
+        async def receive():
+            while True:
+                yield await events.get()
+
+        @asynccontextmanager
+        async def watch(after):
+            trace.append("watch")
+            yield receive()
+
+        async def call(op, args):
+            trace.append(op)
+            if op == "job.take":
+                return {} if completed.is_set() else self.job
+            if op == "job.fail":
+                self.assertEqual(args["code"], "policy")
+                completed.set()
+            return {}
+
+        async def interrupt():
+            while not (self.root/"empty/started").exists():
+                await asyncio.sleep(0.01)
+            await events.put(Event(1, "message", ID, 0))
+            await events.put(Event(2, "policy", None, 0))
+            await completed.wait()
+
+        with patch.object(oto.ipc, "watch", watch), patch.object(oto.ipc, "call", call):
+            task = asyncio.create_task(oto._session())
+            try:
+                await asyncio.wait_for(interrupt(), 3)
+                self.assertEqual(trace[:3], ["watch", "job.take", "job.fail"])
+                self.assertNotIn("job.finish", trace)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

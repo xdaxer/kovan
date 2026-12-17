@@ -1,0 +1,364 @@
+"""Onay, otomatik harcama ve iş kararları. Yazma işlemini çağıran açar."""
+
+import hashlib
+import secrets
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict
+from datetime import datetime, timezone
+from weakref import WeakKeyDictionary
+
+from . import araclar, ayar
+from .kripto import stream_id
+from .protokol import b64, canonical, decode, validate_data
+from .sozlesme import Clock, Config, Context, Fault, Id, Ms, Obj, Peer, Tx
+
+_ctx = ContextVar("kovan_policy", default=None)
+_clocks = WeakKeyDictionary()
+KINDS = {"send_msg": "msg", "send_call": "tool.call", "send_file": "file.offer",
+         "run_call": "tool.call"}
+PERMISSIONS = {"send_msg": "mesaj", "send_call": "arac_cagir",
+               "send_file": "dosya", "run_call": "arac_sun"}
+
+
+@contextmanager
+def bind(ctx: Context):
+    """IPC dışındaki işlerde de aynı saat ve Delivery örneğini kullan."""
+    token = _ctx.set(ctx)
+    try:
+        yield
+    finally:
+        _ctx.reset(token)
+
+
+def _now():
+    ctx = _ctx.get()
+    return (ctx.clock if ctx else Clock()).wall_ms()
+
+
+def _check(ok, code="conflict"):
+    if not ok:
+        raise Fault(code)
+
+
+def _active(tx):
+    row = tx.one("SELECT * FROM streams WHERE state='active'", ())
+    _check(row)
+    return row["s"]
+
+
+def _event(tx, s, kind, id, now, cfg, n=None, day=None):
+    tx.execute("INSERT INTO events(s,kind,item_id,created) VALUES(?,?,?,?)", (s, kind, id, now))
+    if (n or day) and cfg.raw["telegram"]["acik"]:
+        tx.execute("""INSERT OR IGNORE INTO notices(key,kind,item_n,day,state,tries,retry_at)
+                   VALUES(?,?,?,?,'pending',0,?)""", (kind + ":" + (day or id), kind, n, day, now))
+
+
+def check_clock(clock: Clock, reset=False):
+    """Başlangıçta ve saat doğrulamasından sonraki HUP'ta reset=True."""
+    diff = clock.wall_ms() - 1000 * clock.monotonic()
+    previous = _clocks.get(clock, diff)
+    if not reset and (previous is None or abs(previous - diff) > 300000):
+        _clocks[clock] = None
+        raise Fault("policy", "clock")
+    _clocks[clock] = diff
+
+
+def budget(tx, cfg, now):
+    """Ayar değişiminde de çağrılır. Uyarı ve skipped kararı aynı Tx'tedir."""
+    if _ctx.get():
+        check_clock(_ctx.get().clock)
+    day = datetime.fromtimestamp(now // 1000, timezone.utc).date().isoformat()
+    meta = {row["key"]: row["value"] for row in tx.all(
+        "SELECT key,value FROM meta WHERE key IN ('last_utc_day','last_wall_ms')", ())}
+    if day < meta.get("last_utc_day", day) or now < int(meta.get("last_wall_ms", 0)):
+        raise Fault("policy", "clock")
+    for key, value in (("last_utc_day", day), ("last_wall_ms", str(now))):
+        tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, value))
+    tx.execute("INSERT OR IGNORE INTO auto_days(day,used,warned) VALUES(?,0,0)", (day,))
+    used = tx.one("SELECT used FROM auto_days WHERE day=?", (day,))["used"]
+    limit = cfg.raw["otomatik"]["gunluk_sinir"]
+    if used >= limit:
+        if tx.execute("UPDATE auto_days SET warned=1 WHERE day=? AND warned=0", (day,)):
+            _event(tx, _active(tx), "limit", None, now, cfg, day=day)
+        tx.execute("UPDATE auto_jobs SET state='skipped',reason='limit' WHERE state='pending'", ())
+    return {"day": day, "used": used, "limit": limit}
+
+
+def _catalog(tx, s, direction):
+    row = tx.one("SELECT rev,tools FROM catalogs WHERE s=? AND dir=?", (s, direction))
+    if not row:
+        return {"rev": None, "tools": []}
+    # tools sütunu C(dizi), decode üst düzeyde nesne bekler.
+    return dict(rev=row["rev"], **decode(b'{"tools":' + row["tools"] + b'}', 262144 + 32))
+
+
+def _tool(cat, data):
+    _check(cat["rev"] == data["rev"], "stale_catalog")
+    tool = next((t for t in cat["tools"] if t["name"] == data["name"]), None)
+    _check(tool, "stale_catalog")
+    araclar.validate_args(tool["schema"], data["args"])
+    return tool
+
+
+def debit(tx: Tx, id: Id, kind: str, cfg: Config, now: Ms) -> None:
+    action = {"msg": "send_msg", "tool.call": "send_call", "file.offer": "send_file",
+              "tool.result": "run_call"}.get(kind, kind)
+    auto = cfg.raw["otomatik"]
+    perms = auto["izinler"]
+    _check(auto["acik"] and action in PERMISSIONS and perms[PERMISSIONS[action]], "policy")
+    if action == "send_file":
+        row = tx.one("SELECT kind FROM files WHERE s=? AND id=?", (_active(tx), id))
+        _check(row and (row["kind"] == "file" or perms["kod"]), "policy")
+    if action == "run_call":
+        s = _active(tx)
+        call = tx.one("SELECT name,rev,args FROM calls WHERE s=? AND id=?", (s, id))
+        _check(call, "policy")
+        call["args"] = decode(call["args"], 16384)
+        _check(_tool(_catalog(tx, s, "out"), call)["otomatik_izinli"], "policy")
+    _check(not tx.one("SELECT 1 FROM auto_debits WHERE action_id=?", (id,)))
+    state = budget(tx, cfg, now)
+    if state["used"] >= state["limit"]:
+        raise Fault("policy", "limit")
+    tx.execute("INSERT INTO auto_debits(action_id,day,kind,created) VALUES(?,?,?,?)",
+               (id, state["day"], action, now))
+    tx.execute("UPDATE auto_days SET used=used+1 WHERE day=?", (state["day"],))
+    if state["used"] + 1 == state["limit"]:
+        budget(tx, cfg, now)
+
+
+def digest(intent: Obj) -> str:
+    return hashlib.sha256(b"kovan/v1/approval\0" + canonical(intent)).hexdigest()
+
+
+def freeze(tx, s, id, action, data, author, cfg):
+    intent = dict(v=1, stream=s, id=id, action=action, data=data, policy_rev=cfg.rev)
+    tx.execute("""INSERT INTO drafts(s,id,intent,digest,author,policy_rev)
+               VALUES(?,?,?,?,?,?)""", (s, id, canonical(intent), digest(intent), author, cfg.rev))
+    return digest(intent)
+
+
+def _load(tx, id, cfg):
+    row = tx.one("""SELECT d.*,i.n,i.state,i.type,i.dir,i.thread,t.peer_kid,t.local_kid,t.mode
+                  FROM drafts d JOIN streams t USING(s) JOIN items i USING(s,id)
+                  WHERE t.state='active' AND d.id=?""", (id,))
+    _check(row, "unknown_ref")
+    intent = decode(row["intent"], 524288)
+    _check(intent.keys() == {"v", "stream", "id", "action", "data", "policy_rev"}
+           and type(intent["v"]) is int and intent["v"] == 1
+           and intent["stream"] == row["s"] and intent["id"] == id
+           and intent["policy_rev"] == row["policy_rev"] and digest(intent) == row["digest"])
+    peer = ayar.remote(cfg.raw["es"])
+    pair = row["local_kid"], row["peer_kid"]
+    _check(peer and peer.kid == pair[1] and row["s"] == stream_id(
+        *(pair if row["mode"] == "server" else pair[::-1])))
+    action = intent["action"]
+    _check(KINDS.get(action) == row["type"] and (row["dir"] == "in") == (action == "run_call"))
+    if row["approved"] is None:
+        _check(row["state"] == ("pending_owner" if action == "run_call" else "draft"))
+        data = intent["data"]
+        _check(row["thread"] == data["thread"])
+        if row["type"] == "tool.call":
+            saved = tx.one("SELECT name,rev,args,state FROM calls WHERE s=? AND id=?",
+                           (row["s"], id))
+            _check(saved and saved["state"] == row["state"]
+                   and saved["name"] == data["name"] and saved["rev"] == data["rev"]
+                   and saved["args"] == canonical(data["args"]))
+        if action == "run_call":
+            ctx = _ctx.get()
+            _check(ctx, "internal")
+            cat = araclar.catalog(ctx.root / "etc/kovan/araclar.json")
+            call = {k: data[k] for k in ("name", "rev", "args", "thread")}
+            validate_data("tool.call", call)
+            _check(data == dict(call, **asdict(araclar.plan(cat, call))), "stale_catalog")
+        else:
+            validate_data(row["type"], data)
+        if action == "send_call":
+            _tool(_catalog(tx, row["s"], "in"), data)
+        if action == "send_file":
+            file = tx.one("""SELECT name,mime,kind,size,chunk,sha256 FROM files
+                          WHERE s=? AND id=? AND state='staged'""", (row["s"], id))
+            _check(file and data == dict(file, thread=row["thread"]))
+            _check(data["size"] <= cfg.raw["dosya"]["azami_mib"] << 20, "too_large")
+    return row, intent
+
+
+def _view(row, intent):
+    return dict(id=row["id"], n=row["n"], state=row["state"], peer_kid=row["peer_kid"],
+                intent=intent, ozet=digest(intent))
+
+
+def preview(tx: Tx, id: Id, cfg: Config) -> Obj:
+    row, intent = _load(tx, id, cfg)
+    if row["approved"] is None and row["policy_rev"] != cfg.rev:
+        intent["policy_rev"] = cfg.rev
+        tx.execute("UPDATE drafts SET intent=?,digest=?,policy_rev=? WHERE s=? AND id=?",
+                   (canonical(intent), digest(intent), cfg.rev, row["s"], id))
+    return _view(row, intent)
+
+
+def _approve(tx, id, expected, peer, cfg, automatic):
+    ctx = _ctx.get()
+    row, intent = _load(tx, id, cfg)
+    _check(row["digest"] == expected)
+    if row["approved"] is not None:
+        return _view(row, intent)
+    _check(row["policy_rev"] == cfg.rev and ctx and ctx.cfg.rev == cfg.rev)
+    now = _now()
+    action, s = intent["action"], row["s"]
+    if automatic:
+        _check(action != "run_call" and peer.uid == row["author"], "policy")
+        debit(tx, id, action, cfg, now)
+    if action == "run_call":
+        _check(tx.execute("""UPDATE calls SET state='ready',decision_uid=?
+               WHERE s=? AND id=? AND state='pending_owner'""", (peer.uid, s, id)) == 1)
+        state = "ready"
+    else:
+        ctx.delivery.enqueue(tx, row["type"], id, intent["data"])
+        state = "queued"
+        if action == "send_call":
+            tx.execute("UPDATE calls SET state='queued' WHERE s=? AND id=?", (s, id))
+    if not automatic:
+        ayar.authorize(peer, "approve", cfg)
+    _check(ctx.cfg.rev == cfg.rev)
+    _check(tx.execute("""UPDATE drafts SET approver=?,approved=?
+           WHERE s=? AND id=? AND approved IS NULL""", (peer.uid, now, s, id)) == 1)
+    tx.execute("UPDATE items SET state=? WHERE s=? AND id=?", (state, s, id))
+    tx.execute("INSERT INTO audit(s,item_id,uid,action,digest,time,code) VALUES(?,?,?,?,?,?,?)",
+               (s, id, peer.uid, action, expected, now, "auto" if automatic else "approved"))
+    _event(tx, s, "delivery", id, now, cfg)
+    row["state"] = state
+    return _view(row, intent)
+
+
+def approve(tx: Tx, id: Id, digest: str, peer: Peer, cfg: Config) -> Obj:
+    ayar.authorize(peer, "approve", cfg)
+    return _approve(tx, id, digest, peer, cfg, False)
+
+
+def automatic(tx, id, peer, cfg):
+    row, _ = _load(tx, id, cfg)
+    op = {"msg": "draft.msg", "tool.call": "draft.call", "file.offer": "draft.file"}[row["type"]]
+    ayar.authorize_auto(peer, op, cfg)
+    result = _approve(tx, id, row["digest"], peer, cfg, True)
+    ayar.authorize_auto(peer, op, cfg)
+    return result
+
+
+def _enabled(cfg):
+    auto = cfg.raw["otomatik"]
+    return auto["acik"] and any(auto["izinler"][k] for k in ("mesaj", "arac_cagir", "dosya"))
+
+
+def schedule(tx, body, cfg, now):
+    """Yalnız ilk gelen kabulün işleminde çağrılır."""
+    if body["type"] != "msg" or not _enabled(cfg):
+        return
+    s, id = body["stream"], body["id"]
+    try:
+        state = budget(tx, cfg, now)
+    except Fault as exc:
+        if exc.field == "clock":
+            return
+        raise
+    if state["used"] < state["limit"] and tx.execute("""
+        INSERT OR IGNORE INTO auto_jobs(s,trigger_id,state,policy_rev,created)
+        SELECT s,id,'pending',?,? FROM items
+        WHERE s=? AND id=? AND type='msg' AND dir='in' AND state='accepted'""",
+        (cfg.rev, now, s, id)):
+        _event(tx, s, "job", id, now, cfg)
+
+
+def expire_jobs(tx, now, restart=False):
+    tx.execute("""UPDATE auto_jobs SET state='failed',reason='timeout'
+               WHERE state='running' AND (? OR started<=?)""", (restart, now - 630000))
+
+
+def _message(tx, s, id):
+    return tx.one("""SELECT subject,thread,text,reply_to FROM messages m JOIN threads t
+                  ON t.s=m.s AND t.id=m.thread WHERE m.s=? AND m.id=?""", (s, id))
+
+
+def _take(tx, s, peer, cfg, now):
+    tx.execute("""UPDATE auto_jobs SET state='skipped',reason='policy'
+               WHERE state='pending' AND (s<>? OR policy_rev<>? OR ?)""",
+               (s, cfg.rev, not _enabled(cfg)))
+    if not _enabled(cfg) or tx.one("SELECT 1 FROM auto_jobs WHERE state='running'", ()):
+        return {}
+    budget(tx, cfg, now)
+    row = tx.one("""SELECT trigger_id FROM auto_jobs WHERE s=? AND state='pending'
+                 ORDER BY created,rowid LIMIT 1""", (s,))
+    if not row:
+        return {}
+    id, lease = row["trigger_id"], b64(secrets.token_bytes(32))
+    cat = _catalog(tx, s, "in")
+    auto = cfg.raw["otomatik"]
+    _check(tx.execute("""UPDATE auto_jobs SET state='running',lease=?,uid=?,started=?,catalog_rev=?
+        WHERE s=? AND trigger_id=? AND state='pending'""", (lease, peer.uid, now, cat["rev"], s, id)))
+    return dict(trigger_id=id, lease=lease, policy_rev=cfg.rev, model=auto["model"],
+                kasa=auto["kasa"], permissions=auto["izinler"], message=_message(tx, s, id),
+                tools=cat["tools"])
+
+
+def _propose(tx, row, action, cfg, peer, now):
+    kind = action["type"]
+    if kind == "none":
+        return None
+    s, trigger = row["s"], row["trigger_id"]
+    msg = _message(tx, s, trigger)
+    thread = msg["thread"]
+    id = str(uuid.uuid4())
+    if kind == "tool.call":
+        data = dict(thread=thread, rev=row["catalog_rev"], name=action["name"], args=action["args"])
+        _tool(_catalog(tx, s, "in"), data)
+        intent = "send_call"
+    else:
+        data = dict(thread=thread, subject=msg["subject"], reply_to=trigger, text=action["text"])
+        intent = "send_msg"
+    validate_data(KINDS[intent], data)
+    tx.execute("""INSERT INTO items(s,id,dir,type,state,thread,created,origin)
+               VALUES(?,?,'out',?,'draft',?,?,'auto')""", (s, id, KINDS[intent], thread, now))
+    if kind == "tool.call":
+        tx.execute("""INSERT INTO calls(s,id,name,rev,args,state) VALUES(?,?,?,?,?,'draft')""",
+                   (s, id, data["name"], data["rev"], canonical(data["args"])))
+    expected = freeze(tx, s, id, intent, data, peer.uid, cfg)
+    if kind == "sor":
+        n = tx.one("SELECT n FROM items WHERE s=? AND id=?", (s, id))["n"]
+        _event(tx, s, "approval", id, now, cfg, n=n)
+    else:
+        _approve(tx, id, expected, peer, cfg, True)
+    return id
+
+
+def job(tx, op, args, peer, cfg):
+    """dispatch için job.take/finish/fail. Girdi IPC'de kapalı şemayla denetlenir."""
+    from .oto import FAIL_CODES, validate_action
+    ayar.authorize(peer, op, cfg)
+    s, now = _active(tx), _now()
+    if op == "job.take":
+        expire_jobs(tx, now)
+        return _take(tx, s, peer, cfg, now)
+    _check(op in ("job.fail", "job.finish"), "schema")
+    id = args["trigger_id"]
+    row = tx.one("SELECT * FROM auto_jobs WHERE s=? AND trigger_id=?", (s, id))
+    _check(row and row["uid"] == peer.uid and row["lease"]
+           and secrets.compare_digest(row["lease"], args["lease"]), "policy")
+    if row["state"] == "done" or row["state"] == "failed" and op == "job.fail":
+        return {"state": row["state"], "action_id": row["action_id"]}
+    _check(row["state"] == "running" and 0 <= now - row["started"] < 630000)
+    _check(_ctx.get() and _ctx.get().cfg.rev == cfg.rev, "policy")
+    reason = action_id = None
+    if op == "job.fail":
+        _check(args["code"] in FAIL_CODES, "schema")
+        state, reason = "failed", args["code"]
+    else:
+        _check(_enabled(cfg) and cfg.rev == row["policy_rev"] == args["policy_rev"], "policy")
+        validate_action(args["action"])
+        action_id = _propose(tx, row, args["action"], cfg, peer, now)
+        state = "done"
+    ayar.authorize(peer, op, cfg)
+    _check(tx.execute("""UPDATE auto_jobs SET state=?,action_id=?,reason=?
+           WHERE s=? AND trigger_id=? AND state='running'""", (state, action_id, reason, s, id)))
+    _event(tx, s, "job", id, now, cfg)
+    return {"state": state, "action_id": action_id}

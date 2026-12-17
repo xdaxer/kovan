@@ -1,0 +1,525 @@
+"""Kovan insan ve JSON istemcisi. Dosya yolları yerel kalır."""
+
+import argparse
+import asyncio
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import secrets
+import shutil
+import stat
+import sys
+import unicodedata
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import __version__, ayar, ipc, kripto
+from .protokol import canonical, decode
+from .sozlesme import Clock, Fault, Obj
+
+ROOT = Path("/")
+EXIT = {"schema": 2, "usage": 2, "policy": 3, "forbidden": 3, "limit": 3,
+        "unknown_ref": 4, "not_found": 4, "conflict": 5, "stale_catalog": 5,
+        "closed": 6, "timeout": 6, "busy": 6, "gap": 6, "uncertain": 6,
+        "auth": 7, "hash_mismatch": 7, "bad_offset": 7, "desync": 7, "config": 7,
+        "storage": 8, "too_large": 8, "interrupt": 130}
+PREFIX = "| veri | "
+TIMES = {"created", "changed", "approved", "started", "updated", "time", "read_at",
+         "last_try", "received", "retry_at", "ts", "last_ack_at"}
+
+
+def _json(obj):
+    # JSON'un kısa kontrol kaçışlarını da Unicode kaçışlarına genişlet.
+    raw = json.dumps(obj, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+    escapes = dict(zip("bfnrt", (8, 12, 10, 13, 9)))
+    def replace(match):
+        key = match[0][1]
+        return f"\\u{escapes[key]:04x}" if key in escapes else match[0]
+    return re.sub(r"\\.", replace, raw)
+
+
+def _lines(data, key=""):
+    if isinstance(data, dict) and data:
+        for k, v in data.items():
+            yield from _lines(v, f"{key}.{k}" if key else k)
+    elif isinstance(data, list) and data:
+        for index, value in enumerate(data):
+            yield from _lines(value, f"{key}[{index}]")
+    else:
+        if (key.split(".")[-1] in TIMES and type(data) is int
+                and "args" not in key.split(".") and "schema" not in key.split(".")):
+            data = datetime.fromtimestamp(data // 1000, timezone.utc).replace(
+                microsecond=data % 1000 * 1000).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if not isinstance(data, str):
+            data = json.dumps(data)
+        yield from (key + " = " + data).split("\n")
+
+
+def _frame(data, width):
+    border = f"+-- KOVAN {secrets.token_hex(16)} --+"
+    yield border
+    space = max(1, width - len(PREFIX) - 1) if width else None
+    for line in _lines(data):
+        chunk, used = [], 0
+        for char in line:
+            cat, east = unicodedata.category(char), unicodedata.east_asian_width(char)
+            if char == "\\":
+                token = "\\\\"
+            elif (char in "|+" or cat in ("Cc", "Cf", "Cs", "Zl", "Zp")
+                  or width and (cat.startswith("M") or east == "A"
+                                or (width < 60 and not char.isascii()))):
+                code = ord(char)
+                token = (f"\\x{code:02x}" if code < 256 else f"\\u{code:04x}"
+                         if code <= 65535 else f"\\U{code:08x}")
+            else:
+                token = char
+            for c in token:
+                cells = 2 if unicodedata.east_asian_width(c) in "WF" else 1
+                if space and used + cells > space:
+                    yield PREFIX + "".join(chunk)
+                    chunk, used = [], 0
+                chunk.append(c)
+                used += cells
+        yield PREFIX + "".join(chunk)
+    yield border
+
+
+def render(data: Obj, json_mode: bool) -> str:
+    if json_mode:
+        return _json(dict(v=1, ok=True, data=data))
+    width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
+    trusted = {k: data[k] for k in ("n", "id", "peer_kid", "ozet") if k in data}
+    content = {k: v for k, v in data.items() if k not in trusted}
+    frames = [content, trusted] if content and trusted else [data]
+    return "\n".join(line for frame in frames for line in _frame(frame, width))
+
+
+class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+    def error(self, message):
+        raise Fault("usage")
+
+
+def _number(value):
+    if not re.fullmatch("[0-9]{1,16}", value):
+        raise Fault("schema")
+    return int(value)
+
+
+def _id(value):
+    if ipc._uuid(value):
+        return value
+    n = _number(value)
+    if not 0 < n <= 2**53 - 1:
+        raise Fault("schema", "id")
+    return n
+
+
+def _parser():
+    root = _Parser(prog="kovan")
+    root.add_argument("--json", action="store_true", help="Tek satır JSON")
+    root.add_argument("--version", action="version", version=f"kovan {__version__} (protokol 1)")
+    main = root.add_subparsers(required=True)
+
+    def add(parent, name, op, *positions):
+        cmd = parent.add_parser(name)
+        cmd.set_defaults(op=op)
+        for key in positions:
+            cmd.add_argument(key, type=_id if key == "id" else str)
+        return cmd
+
+    def group(name):
+        return main.add_parser(name).add_subparsers(required=True)
+
+    add(main, "durum", "status")
+    read = add(main, "oku", "read")
+    read.add_argument("--hepsi", action="store_true")
+    read.add_argument("--isaretleme", action="store_true")
+    draft = group("taslak")
+    msg = add(draft, "mesaj", "draft.msg")
+    msg.add_argument("--baslik", required=True)
+    text = msg.add_mutually_exclusive_group(required=True)
+    text.add_argument("--metin")
+    text.add_argument("--stdin", action="store_true")
+    msg.add_argument("--yanit", type=_id)
+    tool = add(draft, "arac", "draft.call", "name")
+    tool.add_argument("--parametre", required=True)
+    file = add(draft, "dosya", "draft.file", "yol")
+    file.add_argument("--kod", action="store_true")
+    for cmd in (read, msg, tool, file):
+        cmd.add_argument("--konu", type=_id)
+        if cmd is not read:
+            cmd.add_argument("--otomatik", action="store_true")
+    add(main, "onizle", "preview", "id")
+    add(main, "onayla", "approve", "id").add_argument("--ozet", required=True)
+    add(main, "iptal", "cancel", "id")
+    add(main, "araclar", "tools").add_argument("--karsi", action="store_true")
+    files = group("dosya")
+    for cmd in (read, add(files, "liste", "files")):
+        cmd.add_argument("--sonra", type=_number, default=0)
+        cmd.add_argument("--adet", type=_number, default=20)
+    add(files, "al", "fetch", "id", "hedef")
+    config = group("ayar")
+    add(config, "goster", "config")
+    add(config, "dogrula", "validate").add_argument("--dosya")
+    keys = group("anahtar")
+    add(keys, "uret", "generate").add_argument("--yenile", action="store_true")
+    add(keys, "goster", "public")
+    pin = add(keys, "es-ekle", "pin", "belge")
+    pin.add_argument("--ed-fp", required=True)
+    pin.add_argument("--x-fp", required=True)
+    pin.add_argument("--yenile", action="store_true")
+    listen = add(main, "dinle", "watch")
+    listen.add_argument("--sonra", type=_number)
+    listen.add_argument("--bir", action="store_true")
+    listen.add_argument("--bekle", type=_number)
+    auto = group("oto")
+    add(auto, "durum", "auto.status")
+    add(auto, "ac", "enable")
+    add(auto, "kapat", "disable")
+    return root
+
+
+@contextmanager
+def _parent(path):
+    if not path.is_absolute() or ".." in path.parts or not path.name:
+        raise Fault("schema", "hedef")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    fd = os.open("/", flags)
+    try:
+        for part in path.parent.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _publish(path, replace=False, group=None):
+    with _parent(path) as parent:
+        tmp = ".kovan-" + secrets.token_hex(16)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=parent)
+        moved = False
+        try:
+            with os.fdopen(fd, "wb") as target:
+                if group is not None:
+                    os.fchown(fd, 0, group)
+                    os.fchmod(fd, 0o640)
+                yield target
+                target.flush()
+                os.fsync(fd)
+            if replace:
+                os.replace(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+                moved = True
+            else:
+                os.link(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        finally:
+            if not moved:
+                os.unlink(tmp, dir_fd=parent)
+            os.fsync(parent)
+
+
+async def _upload(args):
+    path = Path(args.pop("yol"))
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Fault("storage")
+        return await ipc.upload(dict(args, name=path.name, size=info.st_size), source)
+
+
+def _stdin(limit):
+    raw = sys.stdin.buffer.read(limit + 1)
+    if len(raw) > limit:
+        raise Fault("too_large")
+    return raw
+
+
+async def _execute(op, args, json_mode):
+    def output(data):
+        print(render(data, json_mode), flush=True)
+
+    if op == "draft.msg":
+        if args.pop("stdin"):
+            args["metin"] = _stdin(65536).decode()
+    if op == "draft.call":
+        raw = args["parametre"]
+        args["parametre"] = decode(_stdin(262144) if raw == "-" else raw.encode(), 262144, False)
+    if op == "watch":
+        opts = {k: v for k, v in args.items() if v is not None}
+        ipc.validate(op, opts)
+        async def listen():
+            async with ipc.watch(args["sonra"]) as events:
+                async for event in events:
+                    output(asdict(event))
+                    if args["bir"]:
+                        break
+        await asyncio.wait_for(listen(), args["bekle"])
+        return
+    if op == "draft.file":
+        data = await _upload(args)
+    elif op == "fetch":
+        path = Path(args.pop("hedef"))
+        with _publish(path) as target:
+            data = await ipc.fetch(args, target)
+    elif (op in ("generate", "pin", "enable", "disable") or args.get("dosya") is not None
+          or (op in ("validate", "public") and os.geteuid() == 0)):
+        data = await _admin(op, args, ROOT)
+    else:
+        if op == "validate":
+            args.pop("dosya")
+        data = await ipc.call(op, args)
+    output(data)
+    if op == "read" and not args["isaretleme"]:
+        items = [{"n": i["n"], "version": i["version"]} for i in data["items"] if i["dir"] == "in"]
+        if items:
+            try:
+                await ipc.call("mark", {"items": items})
+            except Fault as exc:
+                # Başarı satırı zaten yazıldı. İkinci bir JSON nesnesi basma.
+                if json_mode:
+                    raise SystemExit(EXIT.get(exc.code, 1)) from None
+                raise
+
+
+def _offline(root, op, args):
+    """Yalnız kalıcı olarak kovan hesabına geçtikten sonra."""
+    from .depo import Store, directory
+    path = root / "var/lib/kovan/keys/kimlik.json"
+    clock = Clock()
+    if op == "generate":
+        renew = args["yenile"]
+        if os.path.lexists(path) != renew:
+            raise Fault("conflict")
+        me = kripto.generate()
+        store = Store.open(root, clock) if renew else Store.create(root, clock)
+        try:
+            if renew:
+                store.write(lambda tx: tx.execute(
+                    "UPDATE streams SET state='retired' WHERE state!='retired'", ()))
+            with _publish(path, replace=renew) as target:
+                target.write(kripto.identity_bytes(me))
+        finally:
+            store.close()
+        return kripto.public(me)
+
+    with directory(root, "keys") as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+                raise Fault("auth")
+            me = kripto.identity_from_bytes(source.read(65537))
+    if op == "public":
+        return kripto.public(me)
+    store = Store.open(root, clock)
+    try:
+        def rotate(tx):
+            active = tx.one("SELECT * FROM streams WHERE state!='retired'", ())
+            if op == "retire":
+                if tx.one("SELECT 1 FROM streams WHERE s=? AND state='retired'", (args["s"],)):
+                    raise Fault("conflict")
+                if active and active["s"] != args["s"]:
+                    if not args["yenile"]:
+                        raise Fault("conflict")
+                    tx.execute("UPDATE streams SET state='retired' WHERE s=?", (active["s"],))
+                return {}
+            if not active and op == "activate":
+                tx.execute("""INSERT INTO streams(s,local_kid,peer_kid,mode,tx_next,rx_next,state,created)
+                           VALUES(?,?,?,?,1,1,'active',?)""",
+                           (args["s"], me.kid, args["kid"], args["mode"], clock.wall_ms()))
+            elif (not active or active["s"] != args["s"] or active["local_kid"] != me.kid
+                  or active["state"] != "active"):
+                raise Fault("conflict")
+            return {}
+        return store.write(rotate)
+    finally:
+        store.close()
+
+
+def _child(root, op, args):
+    account = pwd.getpwnam("kovan")
+    if not account.pw_uid or not account.pw_gid:
+        raise Fault("auth")
+    read, write = os.pipe()
+    pid = os.fork()
+    if not pid:
+        try:
+            os.close(read)
+            os.setgroups([])
+            os.setgid(account.pw_gid)
+            os.setuid(account.pw_uid)
+            os.umask(0o077)
+            try:
+                result = {"data": _offline(root, op, args)}
+            except Fault as exc:
+                result = {"code": exc.code}
+            except OSError:
+                result = {"code": "storage"}
+            os.write(write, canonical(result))
+        finally:
+            os._exit(0)
+    os.close(write)
+    try:
+        raw = os.read(read, 4096)
+    finally:
+        os.close(read)
+        os.waitpid(pid, 0)
+    if not raw:
+        raise Fault("internal")
+    result = decode(raw, 4096)
+    if "code" in result:
+        raise Fault(result["code"])
+    return result["data"]
+
+
+def _write_config(root, raw, old_rev):
+    path = root / "etc/kovan/ayarlar.json"
+    ayar._validate(raw)
+    with _publish(path, replace=True, group=ayar.SYSTEM.gid("kovan")) as target:
+        target.write(canonical(raw))
+        if ayar.load(root).rev != old_rev:
+            raise Fault("conflict")
+    return hashlib.sha256(canonical(raw)).hexdigest()
+
+
+def _pair(root, remote, renew):
+    local = _child(root, "public", {})
+    if local["ed_public"] == remote["ed_public"] or local["x_public"] == remote["x_public"]:
+        raise Fault("auth")
+    client = (root / "etc/systemd/system/kovand.service.d/client.conf").is_file()
+    a, b = local["kid"], remote["kid"]
+    return dict(mode="client" if client else "server", kid=b, yenile=renew,
+                s=kripto.stream_id(b, a) if client else kripto.stream_id(a, b))
+
+
+def _manage(root, op, args):
+    if op in ("generate", "pin") and os.path.lexists(root / "run/kovan.sock"):
+        raise Fault("conflict")
+    if op in ("generate", "public"):
+        return _child(root, op, args)
+    if op == "validate" and args["dosya"] is not None:
+        from .araclar import read_catalog
+        raw = ayar.read_json(Path(args["dosya"]).absolute(), "ayarlar")
+        ayar._validate(raw)
+        read_catalog(root / "etc/kovan/araclar.json", raw["otomatik"]["kasa"])
+        if raw["telegram"]["acik"]:
+            ayar._secret(root / "etc/kovan/telegram.json")
+        rev = hashlib.sha256(canonical(raw)).hexdigest()
+    else:
+        cfg = ayar.load(root)
+        raw, rev = cfg.raw, cfg.rev
+    if op == "validate":
+        peer = ayar.remote(raw["es"])
+        if peer:
+            pair = _pair(root, dict(raw["es"], kid=peer.kid), False)
+            _child(root, "check", pair)
+        return {"valid": True, "rev": rev}
+    if op == "pin":
+        with open(args["belge"], "rb") as doc:
+            bundle = decode(doc.read(65537), 65536, False)
+        peer = kripto.pin(bundle, args["ed_fp"], args["x_fp"])
+        old = ayar.remote(raw["es"])
+        if old and old != peer and not args["yenile"]:
+            raise Fault("conflict")
+        pair = _pair(root, bundle, args["yenile"])
+        _child(root, "retire", pair)
+        if peer != old:
+            for key in ("ed_public", "x_public", "ed_fp", "x_fp"):
+                raw["es"][key] = bundle[key]
+            rev = _write_config(root, raw, rev)
+        _child(root, "activate", pair)
+        return {"kid": peer.kid, "rev": rev}
+    raw["otomatik"]["acik"] = op == "enable"
+    return {"rev": _write_config(root, raw, rev), "acik": op == "enable"}
+
+
+async def _admin(op, args, root):
+    if os.geteuid() != 0:
+        raise Fault("policy")
+    with _parent(root / "etc/kovan/ayarlar.json") as directory:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            data = _manage(root, op, args)
+        except Fault as exc:
+            if exc.code in ("schema", "policy") and op != "generate":
+                raise Fault("config", exc.field) from None
+            raise
+        if op in ("enable", "disable"):
+            async def verify():
+                while True:
+                    try:
+                        if (await ipc.call("admin.rev", {})).get("rev") == data["rev"]:
+                            return
+                    except Fault:
+                        pass
+                    await asyncio.sleep(0.1)
+            try:
+                await asyncio.wait_for(verify(), 5)
+            except asyncio.TimeoutError:
+                raise Fault("uncertain") from None
+        return data
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    json_mode = "--json" in argv
+    if argv[-1:] == ["--json"]:
+        argv.insert(0, argv.pop())
+    try:
+        if json_mode and ("--help" in argv or "-h" in argv or "--version" in argv):
+            import io
+            from contextlib import redirect_stdout
+            with redirect_stdout(io.StringIO()) as output:
+                try:
+                    _parser().parse_args(argv)
+                except SystemExit as exc:
+                    if exc.code:
+                        raise
+            print(render({"text": output.getvalue()}, True))
+            return 0
+        args = vars(_parser().parse_args(argv))
+        args.pop("json")
+        asyncio.run(_execute(args.pop("op"), args, json_mode))
+        return 0
+    except SystemExit as exc:
+        return exc.code
+    except KeyboardInterrupt:
+        fault = Fault("interrupt")
+    except Fault as exc:
+        fault = exc
+    except UnicodeError:
+        fault = Fault("schema")
+    except FileExistsError:
+        fault = Fault("conflict")
+    except (asyncio.TimeoutError, TimeoutError):
+        fault = Fault("timeout")
+    except OSError:
+        fault = Fault("storage")
+    except Exception:
+        fault = Fault("internal")
+    code = EXIT.get(fault.code, 1)
+    if fault.code == "auth" and fault.field in ("peer", "op"):
+        code = 3
+    error = dict(code=fault.code, field=fault.field)
+    if json_mode:
+        print(_json(dict(v=1, ok=False, error=error)))
+    else:
+        print("\n".join(_frame(error, None)), file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

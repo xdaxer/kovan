@@ -1,0 +1,87 @@
+import sqlite3
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+from kovan.depo import Store
+from kovan.sozlesme import Fault
+from tests.destek import FakeClock, temp_root
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        roots = temp_root()
+        self.root = roots.__enter__()
+        self.addCleanup(roots.__exit__, None, None, None)
+        self.clock = FakeClock()
+        self.path = self.root / "var/lib/kovan/kovan.db"
+        self.store = Store.create(self.root, self.clock)
+        self.addCleanup(self.store.close)
+
+    def test_schema_and_permissions(self):
+        def check(tx):
+            for key, value in (("user_version", 1), ("journal_mode", "wal"),
+                               ("foreign_keys", 1), ("synchronous", 2), ("busy_timeout", 5000)):
+                self.assertEqual(next(iter(tx.one("PRAGMA " + key, ()).values())), value)
+            tables = tx.all("SELECT name FROM sqlite_master WHERE type='table'", ())
+            self.assertEqual({r["name"] for r in tables} - {"sqlite_sequence"}, set(
+                "streams items drafts outbox inbox threads messages catalogs calls files "
+                "auto_jobs auto_days auto_debits events notices audit meta".split()))
+        self.store.write(check)
+        for suffix in ("", "-wal", "-shm"):
+            self.assertEqual(self.path.with_name("kovan.db"+suffix).stat().st_mode & 0o777, 0o600)
+
+    def test_rollback_and_expired_tx(self):
+        def fail(tx):
+            self.assertEqual(tx.execute("INSERT INTO auto_days VALUES(?,0,0)", ("2026-01-01",)), 1)
+            raise RuntimeError()
+        with self.assertRaises(RuntimeError):
+            self.store.write(fail)
+        self.assertIsNone(self.store.write(lambda tx: tx.one("SELECT * FROM auto_days", ())))
+        expired = self.store.write(lambda tx: tx)
+        with self.assertRaisesRegex(Fault, "closed"):
+            expired.all("SELECT 1", ())
+        with self.assertRaisesRegex(Fault, "conflict"):
+            self.store.write(lambda tx: self.store.query("status", {}))
+
+    def test_serial_writes(self):
+        self.store.write(lambda tx: tx.execute("INSERT INTO auto_days VALUES('2026-01-01',0,0)", ()))
+        def inc(tx):
+            n = tx.one("SELECT used FROM auto_days", ())["used"]
+            return tx.execute("UPDATE auto_days SET used=?", (n+1,))
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(list(pool.map(self.store.write, [inc]*64)), [1]*64)
+        self.assertEqual(self.store.write(lambda tx: tx.one("SELECT used FROM auto_days", ())),
+                         {"used": 64})
+
+    def test_constraints(self):
+        self.store.write(lambda tx: tx.execute(
+            "INSERT INTO streams VALUES('s','a','b','server',1,1,'active',NULL,0)", ()))
+        for sql in ("INSERT INTO streams VALUES('t','c','d','server',1,1,'active',NULL,0)",
+                    "INSERT INTO events(s,kind,created) VALUES('missing','job',0)",
+                    "INSERT INTO events(s,kind,created) VALUES('s','other',0)",
+                    "INSERT INTO auto_days VALUES('2026-01-01',0,2)",
+                    "UPDATE streams SET rx_next=0",
+                    "INSERT INTO meta VALUES('secret','x')"):
+            with self.subTest(sql=sql), self.assertRaises(sqlite3.IntegrityError):
+                self.store.write(lambda tx: tx.execute(sql, ()))
+
+    def test_counter_hole_prevents_startup(self):
+        self.store.write(lambda tx: tx.execute(
+            "INSERT INTO streams VALUES('s','a','b','client',1,2,'active',NULL,0)", ()))
+        self.store.close()
+        with self.assertRaisesRegex(Fault, "desync"):
+            Store.open(self.root, self.clock)
+
+    def test_missing_and_newer_database(self):
+        with self.assertRaisesRegex(Fault, "conflict"):
+            Store.create(self.root, self.clock)
+        self.store.write(lambda tx: tx.execute("PRAGMA user_version=2", ()))
+        self.store.close()
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(Fault, "schema"):
+            Store.open(self.root, self.clock)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.path.rename(self.path.with_suffix(".backup"))
+        with self.assertRaisesRegex(Fault, "storage"):
+            Store.open(self.root, self.clock)
+        self.assertFalse(self.path.exists())
