@@ -2,7 +2,7 @@
 
 ## 1. İlk kurulumu hazırla
 
-[A sunucusu](kurulum-a.md) ile aynı doğrulanmış paket ve bağımlılık sürümlerini kullan. Güvenlik ve çökme testlerini üretim anahtarlarından önce tamamla. Eski git hattını açık tut, aynı iletiyi iki hatta gönderme.
+[A sunucusu](kurulum-a.md) ile aynı doğrulanmış paket ve bağımlılık sürümlerini kullan. Güvenlik ve çökme testlerini üretim anahtarlarından önce tamamla. Varsa eski iletişim kanalını açık tut, aynı iletiyi iki hatta gönderme.
 
 Komutları aksi belirtilmedikçe root oturumunda, gözden geçirilmiş ve root sahipli dağıtım kopyasının kökünde çalıştır. Dışa TCP 443 erişimini doğrula. nginx, DNS kaydı veya gelen port gerekmez. Her hatada dur. Mevcut ayarların üzerine ilk kurulum yapma.
 
@@ -10,8 +10,8 @@ Komutları aksi belirtilmedikçe root oturumunda, gözden geçirilmiş ve root s
 
 - Çekirdekte Landlock açık olmalı (araç işçisi ABI 3+ ister): `grep -q landlock /sys/kernel/security/lsm && echo ok`. Yoksa araç paylaşımı çalışmaz, mesaj ve dosya çalışır.
 - Kaynak: `git clone https://github.com/xdaxer/kovan.git /opt/kovan/src` (root sahipli kopya; komutları bu dizinde çalıştır).
-- Hizmet hesabı `kovand` adındadır. Makinede eski bir `kovan` hesabı varsa (ör. git kovanı kapısı) ona dokunma; çakışma yoktur.
-- Kurulumdan sonra isteğe bağlı canlı yol testi: A tarafı kendi kovand'ını kısa süre durdurup `KOVAN_CANLI_URL=wss://kovan.daxer.dev/ws python -m unittest tests.canli` çalıştırabilir; B için gerekmez.
+- Hizmet hesabı `kovand` adındadır. Makinede eski bir `kovan` hesabı varsa ona dokunma; çakışma yoktur.
+- Kurulumdan sonra isteğe bağlı canlı yol testi: Örnek alan adını değiştirdikten sonra A tarafı kendi kovand'ını kısa süre durdurup `KOVAN_CANLI_URL=wss://kovan.example.com/ws python -m unittest tests.canli` çalıştırabilir; B için gerekmez.
 
 ```sh
 python3 --version
@@ -69,8 +69,8 @@ systemctl cat kovand.service
 
 ## 3. Yerel ayarları tamamla
 
-`/etc/kovan/ayarlar.json` içinde `ad` değerini `Yoldaş`, `es.ad` değerini `Venta` yap. `yerel.ajan`, `yerel.sahip` ve `yerel.kosucu` alanlarına mevcut yerel hesapları yaz. Başlangıçta kasayı kapalı tut. Koşucu kullanılacaksa `/opt/kovan/oto/system.txt` ilk cümlesindeki adı Yoldaş olarak değiştir, diğer metni koru.
-`es.url` her iki uçta `wss://kovan.daxer.dev/ws` kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. B için ayrı sahip hesabı kullan. Aşağıdaki alanları örnek ayara işle, diğer alanları koru.
+`/etc/kovan/ayarlar.json` içinde `ad` değerini `Ajan B`, `es.ad` değerini `Ajan A` yap. `yerel.ajan`, `yerel.sahip` ve `yerel.kosucu` alanlarına mevcut yerel hesapları yaz. Başlangıçta kasayı kapalı tut. Her iki uçta da `/opt/kovan/oto/system.txt` dosyasını aynen kullan.
+Her iki uçta `es.url` içindeki `kovan.example.com` yer tutucusunu A sunucusunun gerçek alan adıyla değiştir. `wss://` ve `/ws` aynı kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. B için ayrı sahip hesabı kullan. Aşağıdaki alanları örnek ayara işle, diğer alanları koru.
 
 ```json
 {
@@ -149,4 +149,4 @@ systemctl disable --now kovand.socket kovand.service kovan-arac.socket
 systemctl stop kovan-arac.service
 ```
 
-Duran sistemde `/var/lib/kovan` tamamını (DB, WAL, SHM, gelen, giden ve anahtarlar) ve `/etc/kovan` politikalarını izinleriyle birlikte erişimi sınırlı şifreli yedekte koru. Git hattına dön. Belirsiz teslimleri iki sahip uzlaştırmadan yeniden gönderme. Eski sayaçlarla ağa çıkma. DB kaybında [bölüm 3.4](../TASARIM.md) yenilemesini uygula.
+Duran sistemde `/var/lib/kovan` tamamını (DB, WAL, SHM, gelen, giden ve anahtarlar) ve `/etc/kovan` politikalarını izinleriyle birlikte erişimi sınırlı şifreli yedekte koru. Varsa eski iletişim kanalına dön. Belirsiz teslimleri iki sahip uzlaştırmadan yeniden gönderme. Eski sayaçlarla ağa çıkma. DB kaybında [bölüm 3.4](../TASARIM.md) yenilemesini uygula.

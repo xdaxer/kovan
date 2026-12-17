@@ -19,7 +19,7 @@ unzip cat less more head tail cp mv rm dd tee docker podman systemctl journalctl
 crontab claude codex grok
 """.split())
 _PREFIXES = ("python", "perl", "ruby", "php", "lua")
-_DEFAULT_VAULT = "/home/daxer/Documents/ventaOS"
+_DEFAULT_VAULT = "/home/ajan/kasa"
 _SLOT = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
 
 

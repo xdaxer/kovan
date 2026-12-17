@@ -4,7 +4,7 @@ Ağsız test takımına girmez (dosya adı test_ ile başlamaz). Sunucu tarafı 
 127.0.0.1:PORT'u dinler; nginx ve Cloudflare bu porta yönlendirmelidir. Üretim
 kovand'ı bu sırada DURMUŞ olmalıdır (aynı port).
 
-Kullanım: KOVAN_CANLI_URL=wss://kovan.daxer.dev/ws KOVAN_CANLI_PORT=8765 \
+Kullanım: KOVAN_CANLI_URL=wss://kovan.example.com/ws KOVAN_CANLI_PORT=8765 \
           python -m unittest tests.canli -v
 """
 

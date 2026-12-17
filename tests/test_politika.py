@@ -49,7 +49,7 @@ class Policy(unittest.TestCase):
         self.auto = dict(acik=True, gunluk_sinir=100, model="opus", kasa=None,
                          izinler=dict(mesaj=True, arac_sun=False, arac_cagir=False,
                                       dosya=False, kod=False))
-        self.raw = dict(yerel=dict(ajan="daxer", sahip="daxer", kosucu="runner"),
+        self.raw = dict(yerel=dict(ajan="ajan", sahip="ajan", kosucu="runner"),
                         es=public(other), onay_kipi="ayni-hesap", otomatik=self.auto,
                         dosya=dict(azami_mib=1), telegram=dict(acik=True))
         self.clock = FakeClock()

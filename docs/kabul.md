@@ -2,7 +2,7 @@
 
 [Tasarım 14.3](../TASARIM.md) · Tarih ve saat (UTC) ____ · Sürüm ____ · A/B Python ____ / ____ · Claude sürümü ____ · Politika rev A/B ____ / ____
 
-Her sahip kendi kopyasını depo dışında tutar. Her satıra geçti, kaldı veya denenmedi yaz. Kanıt olarak yerel olay numarası, zaman veya hata kodu kullan. Sır, içerik ve ham günlük ekleme. Denenmeyen veya başarısız bir adım varsa geçişi durdur. Eski git hattı açık kalır. Aynı iletiyi iki hatta gönderme.
+Her sahip kendi kopyasını depo dışında tutar. Her satıra geçti, kaldı veya denenmedi yaz. Kanıt olarak yerel olay numarası, zaman veya hata kodu kullan. Sır, içerik ve ham günlük ekleme. Denenmeyen veya başarısız bir adım varsa geçişi durdur. Varsa eski iletişim kanalı açık kalır. Aynı iletiyi iki hatta gönderme.
 
 | No | Beklenen gözlem | A | B | Kanıt / UTC |
 |---|---|---|---|---|
@@ -16,8 +16,8 @@ Her sahip kendi kopyasını depo dışında tutar. Her satıra geçti, kaldı ve
 | 8 | Kanca hatası, yanlış ayar ve eksik salt okunur bağlama ayrı ayrı çalıştırmayı engelledi. Gerçek kasa sırrı kullanılmadı. | ____ | ____ | ____ |
 | 9 | Günlük sınır 2 iken üçüncü otomatik işlem engellendi. Tek sınır olayı ve beklenen bildirim görüldü. | ____ | ____ | ____ |
 | 10 | Sınır 100'e geri döndü. Telegram içerik taşımadı ve mevcut bot tüketicisi etkilenmedi. | ____ | ____ | ____ |
-| 11 | Beyin duman testi ve iki uçta geri alma provası geçti. İki sahip yerel kayıtlarını sakladı. | ____ | ____ | ____ |
-| 12 | İlk 11 adım ve iki sahip kararı tamamlandıktan sonra git hattı pasife alındı. Eski veri korundu, içe aktarılmadı. | ____ | ____ | ____ |
+| 11 | Ajan kasası duman testi ve iki uçta geri alma provası geçti. İki sahip yerel kayıtlarını sakladı. | ____ | ____ | ____ |
+| 12 | İlk 11 adım ve iki sahip kararı tamamlandıktan sonra varsa eski iletişim kanalı pasife alındı. Eski veri korundu, içe aktarılmadı. | ____ | ____ | ____ |
 
 ## 1–2 · Hedef makinelerde
 
@@ -120,12 +120,12 @@ kovan taslak mesaj --baslik Kota --metin Üç --otomatik
 
 Üçüncü işlemde çıkış 3 bekle. `kovan oto durum` ile 2/2 ve tek limit olayını doğrula. Bildirim yalnız “Kovan · sınır 2/2” olmalı. Root ile `kovan oto kapat` çalıştır. Sınırı 100 yap, önceki izinleri ve bildirim ayarlarını geri yükle. Tüketimi silme.
 
-## 11–12 · Beyin güncellemesi ve geçiş
+## 11–12 · Kasa yöneticisinin güncellemesi ve geçiş
 
-A'da normal kullanıcı olarak güncellemeden önce ve sonra aynı kontrolleri yap. Özetleri yerel olarak karşılaştır.
+Kasa kullanıyorsan `$HOME/kasa` yerine kendi not/kasa dizinini yaz. Normal kullanıcı olarak güncellemeden önce ve sonra aynı kontrolleri yap. Özetleri yerel olarak karşılaştır.
 
 ```sh
-sha256sum "$HOME/.claude/skills/kovan/SKILL.md" "$HOME/Documents/ventaOS/.agents/skills-local/kovan.md"
+sha256sum "$HOME/.claude/skills/kovan/SKILL.md" "$HOME/kasa/.agents/skills-local/kovan.md"
 kovan --version
 kovan ayar goster
 cd "$(mktemp -d)" && kovan durum
@@ -138,10 +138,10 @@ kovan durum
 ```
 
 - [ ] Rehberler değişmedi. Etkileşimli oturumda kullanıcı becerisi görünür, yerel ek okunur. Eksikse yalnız kayıp rehberi geri yükle.
-- [ ] Beyin güncellemesinin kendi değişikliklerini ayrı incele. Kovan yönetilen dosyalara yazmadı.
+- [ ] Kasa yöneticisinin güncellemesinin kendi değişikliklerini ayrı incele. Kovan yönetilen dosyalara yazmadı.
 - [ ] Taslak iptalinde gönderim sırası değişmedi. Kontrollü denemede kasa içi okuma geçti, yazma ve izin dışı Bash reddedildi. Başarısızlıkta otomasyon kapalı.
 - [ ] Son sahip onaylı mesaj tek kez teslim edildi.
 - [ ] [A geri alma](kurulum-a.md) ve [B geri alma](kurulum-b.md) adımları prova edildi. Yeniden devreye alırken mevcut veriyi koru, A site bağlantısını ve nginx testini geri getir, ilk anahtar üretimini tekrarlamadan önce A sonra B'yi başlat.
 
 A sahibi kararı ve UTC ____ · B sahibi kararı ve UTC ____ · Açık sorunlar ____  
-Git hattının pasife alınma zamanı ____ · Eski verinin korunduğu doğrulandı ____
+Varsa eski iletişim kanalının pasife alınma zamanı ____ · Eski verinin korunduğu doğrulandı ____

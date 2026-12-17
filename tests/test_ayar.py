@@ -25,7 +25,7 @@ class Accounts:
     def __init__(self):
         self.users = {}
         self.members = {}
-        for uid, name in enumerate(("root", "kovand", "kovan-arac", "daxer", "owner", "runner", "other")):
+        for uid, name in enumerate(("root", "kovand", "kovan-arac", "ajan", "owner", "runner", "other")):
             self.users[name] = SimpleNamespace(pw_uid=uid, pw_gid=uid+10, pw_name=name)
             self.members[name] = [uid+10, 50]
         self.members["owner"].append(51)
@@ -57,7 +57,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
         self.cat.write_bytes(canonical({"surum": 1, "araclar": []}))
         self.cat.chmod(0o640)
         self.raw = decode(EXAMPLE.read_bytes(), 65536, strict=False)
-        self.raw["otomatik"]["kasa"] = None
+        self.raw["es"]["url"] = "wss://127.0.0.1/ws"
         self.write(self.raw)
 
     def write(self, doc):
@@ -72,11 +72,9 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
     def test_example_and_revision(self):
         block = EXAMPLE.with_name("TASARIM.md").read_bytes().split(b"### 7.1 ")[1]
         original = block.split(b"```json\n")[1].split(b"```")[0]
-        # Ek A.2, bölüm 7.1 örneğine tam bir satır ekler.
-        marker = b'    "gunluk_sinir": 100,\n'
-        self.assertEqual(original.count(marker), 1)
-        self.assertEqual(EXAMPLE.read_bytes(), original.replace(
-            marker, marker + b'    "konu_tur_siniri": 10,\n'))
+        self.assertEqual(EXAMPLE.read_bytes(), original)
+        self.assertEqual(self.raw["otomatik"]["konu_tur_siniri"], 10)
+        self.assertIsNone(self.raw["otomatik"]["kasa"])
         cfg = self.load()
         self.assertEqual(cfg, Config(self.raw, hashlib.sha256(canonical(self.raw)).hexdigest()))
         self.assertIsNone(ayar.remote(cfg.raw["es"]))
@@ -88,7 +86,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
 
     def test_closed_schema(self):
         for key, values in {
-            "surum": [True, 2], "ad": [" ", "Yoldaş", "ö"*33, "a\n"],
+            "surum": [True, 2], "ad": [" ", "Ajan B", "ö"*33, "a\n"],
             "dinle.port": [1023, 65536, "8765", True], "dinle.adres": ["0.0.0.0"],
             "dinle.yol": ["/"], "es.ed_public": ["abc"],
             "es.url": ["ws://a/ws", "wss:///ws", "wss://u@a/ws", "wss://a/ws?",
@@ -237,7 +235,7 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
         self.system.members["owner"].remove(51)
         with self.assertRaises(Fault):
             ayar.authorize(owner, "approve", cfg)
-        self.system.members["daxer"].remove(50)
+        self.system.members["ajan"].remove(50)
         with self.assertRaises(Fault):
             ayar.authorize(agent, "read", cfg)
 

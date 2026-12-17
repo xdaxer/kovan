@@ -100,7 +100,7 @@ class CatalogTest(unittest.TestCase):
         vault.mkdir()
         for value in ("/var/lib/kovan/keys", "--conf=/etc/kovan/telegram.json",
                       "/etc//./kovan", "~/./.ssh/id", "~/.claude", "~/.codex/x",
-                      "/home/owner/.config/secret", "/home/daxer/Documents/ventaOS/a",
+                      "/home/owner/.config/secret", "/home/ajan/kasa/a",
                       "/var/local/../lib/kovan"):
             with self.subTest(value=value), self.assertRaises(Fault):
                 self.load(argv=[program, value])

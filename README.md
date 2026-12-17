@@ -60,7 +60,7 @@ Kurulum iki tarafta ayrı yapılır ve sonunda anahtarlar eşleştirilir:
 
 Kısaca: depoyu klonlayın, sistem hesaplarını ve dizinleri açın, paketi bir venv'e kurun, [örnek ayar dosyasını](ornek-ayarlar.json) kendi adlarınız ve alan adınızla düzenleyin, `kovan anahtar uret` ile anahtar üretin, açık anahtar belgelerini değiş tokuş edip parmak izlerini karşılaştırın, `kovan anahtar es-ekle` ile eşi girin ve servisleri başlatın.
 
-> Örnek ayar dosyasındaki adlar, kullanıcı adları ve alan adı bu projenin geliştirildiği kurulumdan gelir; kendi değerlerinizle değiştirin.
+> Örnek ayar dosyasındaki adlar, kullanıcı adları ve alan adı yer tutucudur. Her iki uçta ve nginx yapılandırmasında kendi alan adınızı kullanın.
 
 ## Kullanım
 

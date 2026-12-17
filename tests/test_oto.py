@@ -28,7 +28,7 @@ class Hook(unittest.TestCase):
         ]}]}})
         fence = chr(96)*3
         command = design.split("### 9.4 ")[1].split(fence+"text\n")[1].split(fence)[0]
-        self.assertEqual(oto._argv("opus", "/home/daxer/Documents/ventaOS"),
+        self.assertEqual(oto._argv("opus", "/home/ajan/kasa"),
                          shlex.split(command.replace("\\\n", "")))
         args = oto._argv("opus", None)
         self.assertNotIn("--add-dir", args)

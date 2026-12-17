@@ -1,23 +1,23 @@
 {
   "surum": 1,
-  "ad": "Venta",
+  "ad": "Ajan A",
   "dinle": {
     "adres": "127.0.0.1",
     "port": 8765,
     "yol": "/ws"
   },
   "es": {
-    "ad": "Yoldaş",
-    "url": "wss://kovan.daxer.dev/ws",
+    "ad": "Ajan B",
+    "url": "wss://kovan.example.com/ws",
     "ed_public": "",
     "x_public": "",
     "ed_fp": "",
     "x_fp": ""
   },
   "yerel": {
-    "ajan": "daxer",
-    "sahip": "daxer",
-    "kosucu": "daxer"
+    "ajan": "ajan",
+    "sahip": "ajan",
+    "kosucu": "ajan"
   },
   "onay_kipi": "ayni-hesap",
   "otomatik": {
@@ -25,7 +25,7 @@
     "gunluk_sinir": 100,
     "konu_tur_siniri": 10,
     "model": "opus",
-    "kasa": "/home/daxer/Documents/ventaOS",
+    "kasa": null,
     "izinler": {
       "mesaj": true,
       "arac_cagir": false,

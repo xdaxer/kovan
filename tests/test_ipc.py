@@ -152,7 +152,7 @@ class LocalAPI(unittest.IsolatedAsyncioTestCase):
         from tests.test_ayar import Accounts
 
         with temp_root() as root, patch.object(ayar, "SYSTEM", Accounts()):
-            cfg = Config(dict(yerel=dict(ajan="daxer", sahip="daxer", kosucu="runner"),
+            cfg = Config(dict(yerel=dict(ajan="ajan", sahip="ajan", kosucu="runner"),
                               onay_kipi="ayni-hesap", otomatik=dict(acik=True, izinler=dict(
                                   dosya=True, kod=False)),
                               dosya=dict(azami_mib=1, parca_kib=64, bosluk_mib=1)), HEX)
@@ -177,7 +177,7 @@ class LocalAPI(unittest.IsolatedAsyncioTestCase):
         from kovan.sozlesme import Config, Peer
         from tests.test_ayar import Accounts
 
-        cfg = Config(dict(yerel=dict(ajan="daxer", sahip="owner", kosucu="runner"),
+        cfg = Config(dict(yerel=dict(ajan="ajan", sahip="owner", kosucu="runner"),
                           onay_kipi="sahip-hesabi"), HEX)
         dispatch = AsyncMock(return_value={"ok": True})
         async def request(peer, op, args):
@@ -216,7 +216,7 @@ class LocalAPI(unittest.IsolatedAsyncioTestCase):
         from tests.test_ayar import Accounts
 
         with temp_root() as root:
-            cfg = Config(dict(yerel=dict(ajan="daxer", sahip="daxer", kosucu="runner"),
+            cfg = Config(dict(yerel=dict(ajan="ajan", sahip="ajan", kosucu="runner"),
                               onay_kipi="ayni-hesap", otomatik={"acik": False},
                               dosya=dict(azami_mib=1, parca_kib=64, bosluk_mib=1)), HEX)
             clock = FakeClock()

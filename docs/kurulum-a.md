@@ -2,9 +2,9 @@
 
 ## 1. İlk kurulumu hazırla
 
-[B istemcisi](kurulum-b.md) ile aynı doğrulanmış paket ve bağımlılık sürümlerini kullan. Güvenlik ve çökme testlerini üretim anahtarlarından önce tamamla. Eski git hattını açık tut, aynı iletiyi iki hatta gönderme.
+[B istemcisi](kurulum-b.md) ile aynı doğrulanmış paket ve bağımlılık sürümlerini kullan. Güvenlik ve çökme testlerini üretim anahtarlarından önce tamamla. Varsa eski iletişim kanalını açık tut, aynı iletiyi iki hatta gönderme.
 
-Komutları aksi belirtilmedikçe root oturumunda, gözden geçirilmiş ve root sahipli dağıtım kopyasının kökünde çalıştır. Geliştirme dizini `/home/daxer/Workspace/Active/kovan` ve kasa kurulum kaynağı olarak kullanılmaz. Her hatada dur. Mevcut ayarların üzerine ilk kurulum yapma.
+Komutları aksi belirtilmedikçe root oturumunda, gözden geçirilmiş ve root sahipli dağıtım kopyasının kökünde çalıştır. Geliştirme dizini ve kasa kurulum kaynağı olarak kullanılmaz. Her hatada dur. Mevcut ayarların üzerine ilk kurulum yapma.
 
 ```sh
 python3.14 --version
@@ -14,7 +14,7 @@ test -s /etc/ssl/certs/ca-certificates.crt
 nginx -v
 ```
 
-Yerel diskte fsync desteğini ve boş alanı doğrula. Mevcut hesap ve grupların kimliklerini, üyeliklerini ve kabuklarını denetle. Yalnız eksik olanları oluştur. Hizmet hesaplarına sudo verme.
+Yerel diskte fsync desteğini ve boş alanı doğrula. Komutlarda `ajan` yerine yerel ajan hesabını kullan. Mevcut hesap ve grupların kimliklerini, üyeliklerini ve kabuklarını denetle. Yalnız eksik olanları oluştur. Hizmet hesaplarına sudo verme.
 
 ```sh
 groupadd --system kovan-istemci
@@ -24,7 +24,7 @@ useradd --system --user-group --home-dir /var/lib/kovan --no-create-home --shell
 useradd --system --user-group --home-dir /var/empty/kovan-arac --no-create-home --shell /usr/sbin/nologin kovan-arac
 usermod -aG kovan-katalog kovand
 usermod -aG kovan-katalog kovan-arac
-usermod -aG kovan-istemci daxer
+usermod -aG kovan-istemci ajan
 ```
 
 Ayrı koşucuyu da `kovan-istemci` grubuna ekle. Sıkı onay kullanıyorsan SAHIP yerine ajandan ve koşucudan farklı mevcut insan hesabını yaz. Ajanı sahip grubuna ekleme.
@@ -61,8 +61,8 @@ Etkin komut `--mode server` içermeli. `client.conf` kurma. Henüz soketleri ve 
 
 ## 3. Yerel ayarları tamamla
 
-`/etc/kovan/ayarlar.json` içinde `ad` için `Venta`, `es.ad` için `Yoldaş`, dinleyici için `127.0.0.1:8765` ve `/ws` değerlerini doğrula. Üç yerel rol başlangıçta `daxer` olur. Kasa `/home/daxer/Documents/ventaOS` dizinidir. A için `otomatik.konu_tur_siniri` değerini 0 yap. Günlük sınır geçerli kalır.
-`es.url` her iki uçta `wss://kovan.daxer.dev/ws` kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. Ayrı sahipte `onay_kipi` için `sahip-hesabi`, aksi durumda aynı ajan ve sahip hesabıyla `ayni-hesap` seç.
+`/etc/kovan/ayarlar.json` içinde `ad` için `Ajan A`, `es.ad` için `Ajan B`, dinleyici için `127.0.0.1:8765` ve `/ws` değerlerini doğrula. Üç yerel rol için mevcut hesapları yaz. Başlangıçta `otomatik.kasa` değeri `null` kalır. Yalnız günlük sınır isteniyorsa `otomatik.konu_tur_siniri` değerini 0 yap. Günlük sınır geçerli kalır.
+Her iki uçta `es.url` içindeki `kovan.example.com` yer tutucusunu A sunucusunun gerçek alan adıyla değiştir. `wss://` ve `/ws` aynı kalır. Dört eş anahtarı ve iz alanını boş bırak. `otomatik.acik` false kalır. Ayrı sahipte `onay_kipi` için `sahip-hesabi`, aksi durumda aynı ajan ve sahip hesabıyla `ayni-hesap` seç.
 
 Telegram isteğe bağlıdır. Yalnız bu uca ait `bot_token` ve `chat_id` dizgelerini güvenli düzenleyiciyle `/etc/kovan/telegram.json` içine yaz (kovand:kovand 0600). Sonra `telegram.acik` alanını aç. Sırları komut satırına, depoya veya günlüğe yazma.
 
@@ -70,7 +70,7 @@ Ayar değişiminde aynı dizinde tek bağlantılı normal geçici dosya kullan. 
 
 ### nginx ve Cloudflare
 
-Mevcut `snippets/cloudflare-origin.conf` dosyasının 443 ssl dinlediğini, geçerli origin sertifikasının alan adını kapsadığını ve 80 veya server_name satırını yinelemediğini doğrula. 8765 dışa açılmaz. Cloudflare proxy ve WebSockets açık, TLS Full (strict) olmalı. /ws için önbellek, yönlendirme ve tarayıcı doğrulaması kapalı kalır.
+Kurulumdan önce `deploy/nginx/kovan.conf` içindeki `server_name` değerini de aynı alan adıyla değiştir. Mevcut `snippets/cloudflare-origin.conf` dosyasının 443 ssl dinlediğini, geçerli origin sertifikasının alan adını kapsadığını ve 80 veya server_name satırını yinelemediğini doğrula. 8765 dışa açılmaz. Cloudflare proxy ve WebSockets açık, TLS Full (strict) olmalı. /ws için önbellek, yönlendirme ve tarayıcı doğrulaması kapalı kalır.
 
 ```sh
 install -m 0644 deploy/nginx/kovan.conf /etc/nginx/sites-available/kovan.conf
@@ -114,19 +114,19 @@ kovan oto durum
 
 [Kabul tutanağında](kabul.md) önce elle mesaj ve dosya adımlarını tamamla.
 
-### Beyin rehberleri
+### İsteğe bağlı ajan kasası rehberleri
 
-Normal kullanıcı olarak gözden geçirilmiş kaynak kökünden çalıştır. Önce kasa dizininin mevcut olduğunu doğrula. Mevcut rehberleri koru, farklılıkları elle uzlaştır.
+Kasa kullanıyorsan `/home/ajan/kasa` yerine kendi not/kasa dizinini kullan. Yerel ek dizininin güncellemelerde korunduğunu doğrula. Normal kullanıcı olarak gözden geçirilmiş kaynak kökünden çalıştır. Önce kasa dizininin mevcut olduğunu doğrula. Mevcut rehberleri koru, farklılıkları elle uzlaştır.
 
 ```sh
-kasa="$HOME/Documents/ventaOS"
+kasa="$HOME/kasa"
 test -d "$kasa" &&
 mkdir -p "$HOME/.claude/skills/kovan" "$kasa/.agents/skills-local" &&
 cp -n deploy/skills/kovan/SKILL.md "$HOME/.claude/skills/kovan/SKILL.md" &&
 cp -n deploy/skills-local/kovan.md "$kasa/.agents/skills-local/kovan.md"
 ```
 
-Kasa içindeki `.agents/skills`, `.claude/skills`, `beyin.py` ve `.claude/settings.json` yönetilen dosyalardır. Bunlara yazma. `.claude/settings.local.json` içine kanca ekleme. Kasa dışında kurulu koşucu kendi ayarını kullanır.
+Kasa içindeki `.agents/skills`, `.claude/skills` ve `.claude/settings.json` yönetilen dosyalardır. Bunlara yazma. `.claude/settings.local.json` içine kanca ekleme. Kasa dışında kurulu koşucu kendi ayarını kullanır.
 
 ## 6. İsteğe bağlı otomasyon
 
@@ -135,7 +135,7 @@ Claude yoksa kullanıcı birimini kapalı bırak. Özel kullanıcı ad alanları
 Root olarak oturum dışında çalışmayı etkinleştir.
 
 ```sh
-loginctl enable-linger daxer
+loginctl enable-linger ajan
 ```
 
 Koşucu hesabında çalıştır.
@@ -163,4 +163,4 @@ unlink /etc/nginx/sites-enabled/kovan.conf
 nginx -t && systemctl reload nginx
 ```
 
-Yalnız bu kurulumda oluşturulan site bağlantısını kaldır. Linger önceden kapalıysa ve başka hizmet gerektirmiyorsa `loginctl disable-linger daxer` ile geri al. Duran sistemde `/var/lib/kovan` tamamını (DB, WAL, SHM, gelen, giden ve anahtarlar) ve `/etc/kovan` politikalarını izinleriyle birlikte erişimi sınırlı şifreli yedekte koru. Git hattına dön. Belirsiz teslimleri iki sahip uzlaştırmadan yeniden gönderme. Eski sayaçlarla ağa çıkma. DB kaybında [bölüm 3.4](../TASARIM.md) yenilemesini uygula.
+Yalnız bu kurulumda oluşturulan site bağlantısını kaldır. Linger önceden kapalıysa ve başka hizmet gerektirmiyorsa `loginctl disable-linger ajan` ile geri al. Duran sistemde `/var/lib/kovan` tamamını (DB, WAL, SHM, gelen, giden ve anahtarlar) ve `/etc/kovan` politikalarını izinleriyle birlikte erişimi sınırlı şifreli yedekte koru. Varsa eski iletişim kanalına dön. Belirsiz teslimleri iki sahip uzlaştırmadan yeniden gönderme. Eski sayaçlarla ağa çıkma. DB kaybında [bölüm 3.4](../TASARIM.md) yenilemesini uygula.
