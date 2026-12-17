@@ -150,6 +150,63 @@ class DeliveryTests(Pair):
         with self.assertRaisesRegex(Fault, "conflict"):
             await self.a.receive(self.signed())
 
+    async def test_f1_offline_inbox_upgrade(self):
+        from pathlib import Path
+        from kovan import depo
+        from kovan.protokol import canonical
+
+        record = self.signed(data={})
+        nack = await self.a.receive(record)
+        accepted = self.signed(seq=2, id=OTHER_ID, data=dict(DATA["msg"], thread=OTHER_ID))
+        ack = await self.a.receive(accepted)
+        root = self.a.store.root
+        self.a.store.close()
+        path = root / "var/lib/kovan/kovan.db"
+        schema = Path(depo.__file__).with_name("sema.sql").read_text()
+        table = schema[schema.index("CREATE TABLE inbox"):schema.index("CREATE TABLE threads")]
+        db = sqlite3.connect(path)
+        try:
+            db.executescript("DROP INDEX inbox_type; ALTER TABLE inbox RENAME TO temp_inbox;"
+                             + table.replace(" OR outcome='rejected'", ""))
+            db.execute("""INSERT INTO inbox SELECT s,seq,id,type,digest,coalesce(body,?),
+                       sig,receipt,received,outcome FROM temp_inbox""", (canonical(record.body),))
+            db.execute("DROP TABLE temp_inbox")
+            db.commit()
+        finally:
+            db.close()
+        with self.assertRaisesRegex(Fault, "schema"):
+            Store.open(root, self.clock)
+        depo.migrate_inbox(root)
+        self.a = self.restart(self.a)
+        self.assertEqual(await self.a.receive(record), nack)
+        self.assertEqual(await self.a.receive(accepted), ack)
+        self.assertIsNone(self.one("SELECT body FROM inbox WHERE seq=1")["body"])
+        self.assertEqual(self.one("SELECT body FROM inbox WHERE seq=2")["body"], canonical(accepted.body))
+        backup = path.with_name("kovan.db.pre-f1")
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        db = sqlite3.connect(backup)
+        try:
+            self.assertEqual(db.execute("SELECT body FROM inbox WHERE seq=1").fetchone()[0],
+                             canonical(record.body))
+        finally:
+            db.close()
+
+    async def test_f1_rejected_body_omitted(self):
+        record = self.signed(data=dict(DATA["msg"], text="x"*262145))
+        nack = await self.a.receive(record)
+        self.assertEqual(nack.body["data"]["code"], "too_large")
+        row = self.one("SELECT * FROM inbox")
+        self.assertIsNone(row["body"])
+        self.assertEqual(row["digest"], reference(record.body)["digest"])
+        self.assertEqual(len(row["sig"]), 64)
+        self.a = self.restart(self.a)
+        self.assertEqual(await self.a.receive(record), nack)
+        self.assertEqual(self.one("SELECT rx_next FROM streams")["rx_next"], 2)
+
+    async def test_f1_rejection_event_identifies_record(self):
+        await self.a.receive(self.signed(data={}))
+        self.assertEqual(self.one("SELECT kind,item_id FROM events"), dict(kind="fault", item_id=ID))
+
     async def test_gap_and_permanent_rejection(self):
         second = self.signed(id=OTHER_ID, seq=2, data=dict(DATA["msg"], thread=OTHER_ID))
         gap = await self.a.receive(second)

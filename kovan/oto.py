@@ -275,7 +275,7 @@ async def _session():
                     change = asyncio.create_task(anext(events))
                     if not work:
                         break
-                    if event.kind in ("policy", "fault"):
+                    if event.kind in ("policy", "fault") and event.item_id is None:
                         work.cancel()
                         await asyncio.gather(work, return_exceptions=True)
                         work = None

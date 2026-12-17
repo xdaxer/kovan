@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -69,6 +70,28 @@ def _safe_value(value, cwd, forbidden):
             raise Fault(POLICY, "araclar.argv")
 
 
+def data_file(arg, cwd):
+    """Sabit YOL veya --seçenek=YOL. Yalnız / içeren açık yollar okuma izni verir."""
+    value = arg.partition("=")[2] if arg.startswith("-") and "=" in arg else arg
+    if not value or value == "/" or "\n" in value:
+        # df / yalnız dosya sistemi istatistiği ister, köke okuma izni verilmez.
+        return None
+    path = Path(cwd) / value
+    try:
+        ayar.check_path(path.parent)
+        info = path.lstat()
+    except FileNotFoundError:
+        if "/" not in value:
+            return None
+        raise Fault(POLICY, "araclar.path") from None
+    except (OSError, ValueError, Fault):
+        raise Fault(POLICY, "araclar.path") from None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or ayar.SYSTEM.strict and (info.st_uid != 0 or info.st_mode & 0o022)):
+        raise Fault(POLICY, "araclar.path")
+    return str(path) if "/" in value else None
+
+
 def _private(tool, vault):
     argv, cwd = tool["argv"], tool["cwd"]
     _require(type(argv) is list and 1 <= len(argv) <= 32, "araclar.argv")
@@ -79,7 +102,7 @@ def _private(tool, vault):
         forbidden.append(str(Path(vault)))
     _safe_value(cwd, cwd, forbidden)
     slots = []
-    for arg in argv:
+    for index, arg in enumerate(argv):
         _require(type(arg) is str and "\0" not in arg and len(arg.encode()) <= 512, "araclar.argv")
         match = _SLOT.fullmatch(arg)
         if match:
@@ -87,6 +110,8 @@ def _private(tool, vault):
         else:
             _require("{" not in arg and "}" not in arg, "araclar.argv")
             _safe_value(arg, cwd, forbidden)
+            if index:
+                data_file(arg, cwd)
     _require(sorted(slots) == sorted(tool["schema"]["properties"]), "araclar.argv")
     for spec in tool["schema"]["properties"].values():
         for value in spec.get("enum", ()):

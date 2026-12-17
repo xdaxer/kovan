@@ -200,15 +200,22 @@ class Delivery:
         with self.store.disk_lock, dosya.bind(self.store, self.cfg):
             result = self.store.write(lambda tx: self._probe(tx, ref))
             if not result:
-                if kind.startswith("file."):
-                    effect = dosya.prepare(body)
-                else:
-                    try:
+                try:
+                    if kind == "file.offer":
+                        validate_data(kind, body["data"])
+                        self.store.write(lambda tx: self.check_references(
+                            tx, kind, body["id"], body["data"]))
+                    if kind.startswith("file."):
+                        effect = dosya.prepare(body)
+                    else:
                         validate_data(kind, body["data"])
                         effect = Effect("accepted", {})
-                    except Fault as exc:
-                        effect = Effect(exc.code, {})
+                except Fault as exc:
+                    effect = Effect(exc.code, {})
                 result = self.store.write(lambda tx: self._accept(tx, record, ref, effect))
+                if (kind == "file.offer" and effect.code == "accepted"
+                        and isinstance(result, Record) and result.body["type"] == "nack"):
+                    dosya.discard_offer(self.store.root, body["id"])
             if isinstance(result, Fault):
                 raise result
             return result
@@ -239,8 +246,8 @@ class Delivery:
         elif effect.code in PERMANENT:
             if is_file:
                 dosya.commit(tx, body, effect)
-            tx.execute("INSERT INTO events(s,kind,created) VALUES(?,'fault',?)",
-                       (self.s, self.store.clock.wall_ms()))
+            tx.execute("INSERT INTO events(s,kind,item_id,created) VALUES(?,'fault',?,?)",
+                       (self.s, mid, self.store.clock.wall_ms()))
             receipt = self._sign("nack", dict(ref=ref, code=effect.code, expected=seq+1))
             outcome = "rejected"
         elif effect.code in ("busy", "storage"):
@@ -252,7 +259,8 @@ class Delivery:
 
         tx.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?,?,?,?)",
                    (self.s, seq, mid, kind, ref["digest"],
-                    None if kind == "file.chunk" else canonical(body), unb64(record.sig, 64),
+                    None if outcome == "rejected" or kind == "file.chunk" else canonical(body),
+                    unb64(record.sig, 64),
                     _pack(receipt), self.store.clock.wall_ms(), outcome))
         tx.execute("UPDATE streams SET rx_next=rx_next+1 WHERE s=?", (self.s,))
         return receipt
@@ -308,7 +316,7 @@ class Delivery:
             body = receipt.body
             if body["type"] == "file.ack" and not body["data"]["complete"]:
                 try:
-                    step = dosya.next_step(self.store.root, row, body["data"]["next"])
+                    step = dosya.next_step(self.store, row, body["data"]["next"])
                 except OSError:
                     raise Fault("storage") from None
             result = self.store.write(lambda tx: self._finish(tx, receipt, step))

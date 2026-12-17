@@ -57,20 +57,26 @@ def _lines(data, key=""):
                 microsecond=data % 1000 * 1000).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         if not isinstance(data, str):
             data = json.dumps(data)
-        yield from (key + " = " + data).split("\n")
+        yield key, data
 
 
 def _frame(data, width):
     border = f"+-- KOVAN {secrets.token_hex(16)} --+"
     yield border
-    space = max(1, width - len(PREFIX) - 1) if width else None
-    for line in _lines(data):
-        chunk, used = [], 0
-        for char in line:
+    space = max(1, width - len(PREFIX) - 3) if width else None
+    for key, value in _lines(data):
+        marker, chunk, used = "> ", [], 0
+        line = key + ' = "' + value + '"'
+        for i, char in enumerate(line):
+            if char == "\n":
+                yield PREFIX + marker + "".join(chunk) if chunk else PREFIX
+                marker, chunk, used = "! ", [], 0
+                continue
             cat, east = unicodedata.category(char), unicodedata.east_asian_width(char)
             if char == "\\":
                 token = "\\\\"
-            elif (char in "|+" or cat in ("Cc", "Cf", "Cs", "Zl", "Zp")
+            elif (char in "|+" or char == '"' and i not in (len(key)+3, len(line)-1)
+                  or cat in ("Cc", "Cf", "Cs", "Zl", "Zp")
                   or width and (cat.startswith("M") or east == "A"
                                 or (width < 60 and not char.isascii()))):
                 code = ord(char)
@@ -81,11 +87,11 @@ def _frame(data, width):
             for c in token:
                 cells = 2 if unicodedata.east_asian_width(c) in "WF" else 1
                 if space and used + cells > space:
-                    yield PREFIX + "".join(chunk)
-                    chunk, used = [], 0
+                    yield PREFIX + marker + "".join(chunk)
+                    marker, chunk, used = "~ ", [], 0
                 chunk.append(c)
                 used += cells
-        yield PREFIX + "".join(chunk)
+        yield PREFIX + marker + "".join(chunk)
     yield border
 
 
@@ -210,6 +216,16 @@ def _parent(path):
 @contextmanager
 def _publish(path, replace=False, group=None):
     with _parent(path) as parent:
+        if not replace:
+            # İsimsiz inode'a yalnız bu açık fd üzerinden çakışmasız ad ver.
+            fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=parent)
+            with os.fdopen(fd, "wb") as target:
+                yield target
+                target.flush()
+                os.fsync(fd)
+                os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=parent, follow_symlinks=True)
+                os.fsync(parent)
+            return
         tmp = ".kovan-" + secrets.token_hex(16)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=parent)
@@ -222,11 +238,8 @@ def _publish(path, replace=False, group=None):
                 yield target
                 target.flush()
                 os.fsync(fd)
-            if replace:
-                os.replace(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
-                moved = True
-            else:
-                os.link(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            os.replace(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            moved = True
         finally:
             if not moved:
                 os.unlink(tmp, dir_fd=parent)
@@ -234,8 +247,9 @@ def _publish(path, replace=False, group=None):
 
 
 async def _upload(args):
-    path = Path(args.pop("yol"))
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    path = Path(args.pop("yol")).absolute()
+    with _parent(path) as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):

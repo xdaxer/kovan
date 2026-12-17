@@ -43,6 +43,21 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         # Yalnız run() birim testinde boru/sinyal üreten süreç. Kataloğa girmez.
         return Plan([sys.executable, "-B", "-c", script], str(self.root), timeout, limit)
 
+    async def test_f1_worker_cannot_read_unlisted_file(self):
+        (self.root / "private").write_text("unlisted")
+        (self.root / "listed").write_text("allowed")
+        spec = self.spec("""
+import sys
+print(open(sys.argv[1]).read())
+try:
+    print(open('private').read())
+except PermissionError:
+    print('blocked')
+""")
+        spec.argv.append("./listed")
+        result = await isci.run(spec)
+        self.assertEqual(result["stdout"].splitlines(), ["allowed", "blocked"])
+
     async def test_environment(self):
         call = self.sample()
         with patch.dict(os.environ, {"KOVAN_SECRET": "hidden"}):

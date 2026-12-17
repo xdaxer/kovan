@@ -202,7 +202,12 @@ def preview(tx: Tx, id: Id, cfg: Config) -> Obj:
         intent["policy_rev"] = cfg.rev
         tx.execute("UPDATE drafts SET intent=?,digest=?,policy_rev=? WHERE s=? AND id=?",
                    (canonical(intent), digest(intent), cfg.rev, row["s"], id))
-    return _view(row, intent)
+    view = _view(row, intent)
+    job = tx.one("""SELECT reason FROM auto_jobs WHERE s=? AND action_id=?
+                    AND state='done' AND reason IS NOT NULL""", (row["s"], id))
+    if job:
+        view["neden"] = job["reason"]
+    return view
 
 
 def check_turn(tx, s, thread, cfg):
@@ -393,6 +398,8 @@ def job(tx, op, args, peer, cfg):
         _check(_enabled(cfg) and cfg.rev == row["policy_rev"] == args["policy_rev"], "policy")
         validate_action(args["action"])
         action_id = _propose(tx, row, args["action"], cfg, peer, now)
+        if args["action"]["type"] == "sor":
+            reason = args["action"]["neden"]
         state = "done"
     ayar.authorize(peer, op, cfg)
     _check(tx.execute("""UPDATE auto_jobs SET state=?,action_id=?,reason=?

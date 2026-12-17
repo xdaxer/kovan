@@ -52,7 +52,7 @@ CREATE TABLE inbox (
                                       'file.offer','file.chunk','file.done')),
     digest TEXT NOT NULL, body BLOB, sig BLOB NOT NULL, receipt BLOB NOT NULL,
     received INTEGER NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('accepted','rejected')),
-    PRIMARY KEY(s,seq), UNIQUE(s,id), CHECK((body IS NULL) = (type='file.chunk'))
+    PRIMARY KEY(s,seq), UNIQUE(s,id), CHECK((body IS NULL) = (type='file.chunk' OR outcome='rejected'))
 );
 CREATE INDEX inbox_type ON inbox(s,type,seq);
 

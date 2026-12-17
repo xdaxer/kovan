@@ -298,7 +298,13 @@ def _operation(tx, ctx, peer, op, args):
     if row["dir"] == "in":
         ayar.authorize(peer, "approve", cfg)
     if op == "preview":
-        return politika.preview(tx, id, cfg)
+        view = politika.preview(tx, id, cfg)
+        if "neden" in view:
+            try:
+                ayar.authorize(peer, "approve", cfg)
+            except Fault:
+                del view["neden"]
+        return view
     if op == "approve":
         return politika.approve(tx, id, args["ozet"], peer, cfg)
     if op == "cancel":

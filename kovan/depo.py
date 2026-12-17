@@ -4,7 +4,7 @@ import os
 import sqlite3
 import stat
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -95,7 +95,35 @@ def _check(db):
             raise Fault("desync")
 
 
-def _connect(root, create):
+def _inbox_schema():
+    schema = Path(__file__).with_name("sema.sql").read_text(encoding="utf-8")
+    return schema[schema.index("CREATE TABLE inbox"):].split(";", 1)[0]
+
+
+def migrate_inbox(root: Path) -> None:
+    """Yalnız hizmet ve soket kapalıyken kovan hesabıyla eski v1 kısıtını değiştir."""
+    with closing(_connect(root, False, legacy=True)) as db, directory(root) as parent:
+        name = "kovan.db.pre-f1"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        os.close(os.open(name, flags, 0o600, dir_fd=parent))
+        with closing(sqlite3.connect(root / "var/lib/kovan" / name)) as backup:
+            db.backup(backup)
+            _check(backup)
+        os.fsync(parent)
+        db.row_factory = None
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("ALTER TABLE inbox RENAME TO old_inbox")
+        db.execute(_inbox_schema())
+        db.execute("""INSERT INTO inbox SELECT s,seq,id,type,digest,
+                   CASE WHEN outcome='accepted' THEN body END,sig,receipt,received,outcome
+                   FROM old_inbox""")
+        db.execute("DROP TABLE old_inbox")
+        db.execute("CREATE INDEX inbox_type ON inbox(s,type,seq)")
+        _check(db)
+        db.execute("COMMIT")
+
+
+def _connect(root, create, legacy=False):
     path = root.absolute() / "var/lib/kovan/kovan.db"
     with directory(root) as parent:
         if create:
@@ -131,6 +159,11 @@ def _connect(root, create):
                 db.execute("PRAGMA synchronous").fetchone() != (2,) or
                 db.execute("PRAGMA user_version").fetchone() != (1,)):
             raise Fault("storage")
+        expected = _inbox_schema()
+        if legacy:
+            expected = expected.replace(" OR outcome='rejected'", "")
+        if db.execute("SELECT sql FROM sqlite_master WHERE name='inbox'").fetchone() != (expected,):
+            raise Fault("schema", "inbox")
         _check(db)
         db.row_factory = sqlite3.Row
         return db
@@ -144,6 +177,8 @@ class Store:
         self.root, self.clock, self._db = root, clock, db
         self._lock = threading.RLock()
         self.disk_lock = threading.Lock()
+        self.uploads = {}
+        self.chunk_hashes = {}
 
     @classmethod
     def create(cls, root: Path, clock: Clock) -> "Store":

@@ -150,6 +150,39 @@ assert os.path.basename(os.getcwd()) == "empty"
             with self.assertRaisesRegex(Fault, "too_large"):
                 await asyncio.wait_for(oto.invoke(self.job), 3)
 
+    async def test_f1_record_fault_keeps_model(self):
+        from contextlib import asynccontextmanager
+        from kovan.sozlesme import Event
+        started, resume = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def events():
+            await started.wait()
+            yield Event(1, "fault", "00000000-0000-4000-8000-000000000002", 0)
+            resume.set()
+            await asyncio.Event().wait()
+
+        @asynccontextmanager
+        async def watch(after):
+            yield events()
+
+        async def invoke(job):
+            started.set()
+            await resume.wait()
+            return {"type": "none"}
+
+        async def call(op, args):
+            if op == "job.take":
+                if calls:
+                    raise StopAsyncIteration
+                return self.job
+            calls.append(op)
+
+        with (patch.object(oto.ipc, "watch", watch), patch.object(oto.ipc, "call", call),
+              patch.object(oto, "invoke", invoke), self.assertRaises(StopAsyncIteration)):
+            await asyncio.wait_for(oto._session(), 2)
+        self.assertEqual(calls, ["job.finish"])
+
     async def test_policy_interrupts_running_model(self):
         from contextlib import asynccontextmanager
         from kovan.sozlesme import Event

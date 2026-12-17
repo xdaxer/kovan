@@ -103,8 +103,11 @@ class _Gate:
 
 async def _handshake(ws, ctx, role, gate):
     if ctx.peer is None:
-        raise Fault(AUTH)
-    hs = kripto.begin(ctx.me, ctx.peer, role)
+        raise Fault(AUTH, "identity")
+    try:
+        hs = kripto.begin(ctx.me, ctx.peer, role)
+    except Fault as exc:
+        raise Fault(exc.code, "identity") from None
     if role == "client":
         await _send(ws, hs.hello())
         hs.accept_hello(await _read(ws, 2048))
@@ -270,7 +273,7 @@ async def _exchange(ws, ctx, role, gate=None):
         if session is None and exc.code == TIMEOUT:
             code = 1008
         if role == "client" and (exc.code in (CONFLICT, DESYNC)
-                                 or session is None and exc.code == AUTH):
+                                 or exc.code == AUTH and exc.field == 'identity'):
             raise Fault(exc.code) from None
     except asyncio.TimeoutError:
         code = 1008 if session is None else 1001

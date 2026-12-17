@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import os
 from types import SimpleNamespace
@@ -53,6 +54,91 @@ class FileTests(Pair):
         self.assertEqual(ack.body["data"]["complete"], kind == "file.done")
         self.b.confirm(ack)
         self.b.confirm(ack)
+
+    async def test_f1_shebang_beats_mp4(self):
+        for name, raw, kind in (("clip.mp4", b"#!xxftypisom", "code"),
+                                ("clip.mp4", b"xxxxftypisom", "file"),
+                                ("clip.py", b"xxxxftypisom", "code")):
+            self.assertEqual((await self.stage(raw, id=str(uuid4()), name=name))["data"]["kind"], kind)
+
+    async def test_f1_parallel_reservations(self):
+        started = asyncio.Event()
+
+        async def waiting():
+            started.set()
+            await asyncio.Event().wait()
+            yield b"x"
+
+        space = SimpleNamespace(f_bavail=65, f_frsize=1 << 20)
+        with patch("os.fstatvfs", return_value=space), dosya.bind(self.b.store, self.cfg):
+            task = asyncio.create_task(dosya.stage(waiting(), dict(name="x", size=1 << 20)))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                with self.assertRaisesRegex(Fault, "storage"):
+                    await self.stage(b"x")
+                offer = self.a._sign("file.offer", DATA["file.offer"], 1, OTHER_ID)
+                self.assertEqual((await self.b.receive(offer)).body["data"]["code"], "storage")
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            with self.assertRaisesRegex(Fault, "hash_mismatch"):
+                await self.stage(b"x", size=1 << 20)
+            await self.stage(b"x" * (1 << 20))
+            await self.stage(b"x", id=OTHER_ID)
+
+    async def test_f1_changed_next_chunk(self):
+        await self.offer(b"x"*65537)
+        first = self.b.next_record()
+        receipt = await self.a.receive(first)
+        for restart in (False, True):
+            if restart:
+                self.b = self.restart(self.b)
+            with (self.out / ID).open("r+b") as f:
+                f.seek(65536)
+                f.write(b"y")
+            with patch.object(self.b, "_sign", wraps=self.b._sign) as sign:
+                with self.assertRaisesRegex(Fault, "hash_mismatch"):
+                    self.b.confirm(receipt)
+                sign.assert_not_called()
+            self.assertEqual(self.b.next_record(), first)
+            (self.out / ID).write_bytes(b"x"*65537)
+        self.b.confirm(receipt)
+        self.assertEqual(self.b.next_record().body["data"]["bytes"], "eA")
+
+    async def test_f1_offer_reference_before_disk(self):
+        bad = dict(DATA["file.offer"], thread=OTHER_ID)
+        with patch.object(dosya, "prepare", wraps=dosya.prepare) as prepare:
+            nack = await self.a.receive(self.signed("file.offer", id=ID, data=bad))
+            self.assertEqual(nack.body["data"]["code"], "unknown_ref")
+            prepare.assert_not_called()
+        self.assertFalse(self.part.exists())
+
+    async def test_f1_late_offer_rejection(self):
+        record = self.signed("file.offer", id=ID)
+        with patch.object(self.a, "apply_incoming", side_effect=Fault("policy")):
+            nack = await self.a.receive(record)
+        self.assertEqual(nack.body["data"]["code"], "policy")
+        self.assertFalse(self.part.exists())
+        self.assertEqual(await self.a.receive(record), nack)
+
+    async def test_f1_recovery_pages(self):
+        from kovan.depo import _Tx
+        for seq in range(1, 131):
+            record = self.signed("file.offer", id=str(uuid4()), seq=seq,
+                                 data=dict(DATA["file.offer"], size=0))
+            self.assertEqual((await self.a.receive(record)).body["type"], "file.ack")
+        original = _Tx.all
+        sizes = []
+
+        def traced(tx, sql, params):
+            rows = original(tx, sql, params)
+            sizes.append(len(rows))
+            return rows
+
+        with patch.object(_Tx, "all", traced), patch("os.listdir", side_effect=AssertionError):
+            self.a.recover()
+        self.assertLessEqual(max(sizes), 128)
+        self.assertEqual(len(list(self.dest.glob("*.part"))), 130)
 
     async def test_stage_boundaries_and_orphans(self):
         for n in (0, 1, 65535, 65536, 65537, 1048576):

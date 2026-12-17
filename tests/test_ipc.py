@@ -109,6 +109,66 @@ class Protocol(UnixServer):
 
 
 class LocalAPI(unittest.IsolatedAsyncioTestCase):
+    async def test_f1_watch_extra_input_and_uid_limit(self):
+        from types import SimpleNamespace
+        from kovan.sozlesme import Peer
+        from unittest.mock import AsyncMock, Mock
+        store = Mock()
+        store.query.return_value = {"items": []}
+        ctx = SimpleNamespace(store=store, stop=asyncio.Event(), cfg=None)
+        peer = Peer(3, 13, 1)
+
+        async def watch(reader):
+            await ipc._events(ctx, peer, {"sonra": 0}, ID, reader, None)
+
+        with patch.object(ayar, "authorize"), patch.object(ipc, "_send", AsyncMock()):
+            reader = asyncio.StreamReader()
+            reader.feed_data(b"x")
+            reader.feed_eof()
+            await asyncio.wait_for(watch(reader), 1)
+            extra = asyncio.StreamReader()
+            extra.feed_data(b"x")
+            await asyncio.wait_for(watch(extra), 1)
+            readers = [asyncio.StreamReader() for _ in range(4)]
+            tasks = [asyncio.create_task(watch(r)) for r in readers]
+            try:
+                await asyncio.sleep(0)
+                with self.assertRaisesRegex(Fault, "busy"):
+                    await asyncio.wait_for(watch(asyncio.StreamReader()), 1)
+            finally:
+                for r in readers:
+                    r.feed_eof()
+                await asyncio.wait_for(asyncio.gather(*tasks), 1)
+            clean = asyncio.StreamReader()
+            clean.feed_eof()
+            await asyncio.wait_for(watch(clean), 1)
+
+    async def test_f1_rejected_upload_removed(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from kovan.depo import Store
+        from kovan.sozlesme import Config, Peer
+        from tests.destek import FakeClock
+        from tests.test_ayar import Accounts
+
+        with temp_root() as root, patch.object(ayar, "SYSTEM", Accounts()):
+            cfg = Config(dict(yerel=dict(ajan="daxer", sahip="daxer", kosucu="runner"),
+                              onay_kipi="ayni-hesap", otomatik=dict(acik=True, izinler=dict(
+                                  dosya=True, kod=False)),
+                              dosya=dict(azami_mib=1, parca_kib=64, bosluk_mib=1)), HEX)
+            store = Store.create(root, FakeClock())
+            self.addCleanup(store.close)
+            ctx = SimpleNamespace(cfg=cfg, root=root, store=store)
+            args = dict(name="x", size=3, konu=None, kod=False, otomatik=True)
+
+            async def source(*args):
+                yield b"abc"
+
+            with patch.object(ipc, "_send", AsyncMock()), patch.object(ipc, "_blocks", source):
+                with self.assertRaisesRegex(Fault, "policy"):
+                    await ipc._handle(ctx, Peer(3, 13, 1), "draft.file", args, None, None, ID)
+            self.assertFalse(list((root/"var/lib/kovan/giden").iterdir()))
+
     async def test_authorization_before_dispatch(self):
         import socket
         import sys

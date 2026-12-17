@@ -113,6 +113,13 @@ class CatalogTest(unittest.TestCase):
             with self.assertRaises(Fault):
                 self.load(**changes)
 
+    def test_f1_argument_symlink(self):
+        (self.root/"alias").symlink_to(self.path.parent)
+        (self.root/"file").symlink_to(self.path)
+        for arg in ("file", "alias/araclar.json", "--read="+str(self.root/"file")):
+            with self.subTest(arg=arg), self.assertRaisesRegex(Fault, "policy"):
+                self.load(argv=[str(self.exe), arg])
+
     def test_symlink_and_modes(self):
         link = self.root / "link"
         link.symlink_to(self.root)

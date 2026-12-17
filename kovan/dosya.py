@@ -72,12 +72,46 @@ def _write(fd, raw, offset):
         view = view[count:]
 
 
-def _verify(fd, row):
+class _Chunks:
+    """IPC blokları ile tel parçaları farklı sınırlarla gelebilir."""
+    def __init__(self, size):
+        self.size = size
+        self.pending = bytearray()
+        self.hashes = bytearray()
+
+    def update(self, raw):
+        view = memoryview(raw)
+        while view:
+            n = min(len(view), self.size - len(self.pending))
+            self.pending.extend(view[:n])
+            view = view[n:]
+            if len(self.pending) == self.size:
+                self.flush()
+
+    def flush(self):
+        if self.pending:
+            self.hashes.extend(hashlib.sha256(self.pending).digest())
+            self.pending.clear()
+
+    def save(self, store, row):
+        self.flush()
+        # Sınırlı önbellek. Düşen kayıtlar tam onay özetiyle yeniden doğrulanır.
+        key = row["sha256"], self.size
+        with store.disk_lock:
+            cache = store.chunk_hashes
+            if len(cache) >= 8:
+                cache.pop(next(iter(cache)))
+            cache[key] = bytes(self.hashes)
+
+
+def _verify(fd, row, chunks=None):
     if os.fstat(fd).st_size != row["size"]:
         raise Fault("hash_mismatch")
     digest = hashlib.sha256()
     while block := os.read(fd, _MIB):
         digest.update(block)
+        if chunks is not None:
+            chunks.update(block)
     if digest.hexdigest() != row["sha256"]:
         raise Fault("hash_mismatch")
 
@@ -100,13 +134,38 @@ def _space(store, cfg, parent, size):
     reserved = store.write(lambda tx: tx.one("""
         SELECT coalesce(sum(size-next),0) AS reserved FROM files JOIN items USING(s,id)
         WHERE dir='in' AND files.state IN ('offered','transferring','verifying')""", ()))["reserved"]
+    reserved += sum(store.uploads.values())
     fs = os.fstatvfs(parent)
     if fs.f_bavail * fs.f_frsize < reserved + size + limits["bosluk_mib"] * _MIB:
         raise Fault("storage", retryable=True)
 
 
+def _reserve(store, cfg, parent, size, ticket):
+    # Gelen teklifte aynı kilit _space öncesinden COMMIT sonuna dek tutulur.
+    with store.disk_lock:
+        _space(store, cfg, parent, size)
+        store.uploads[ticket] = size
+
+
+def _write_upload(store, ticket, fd, block, offset):
+    _write(fd, block, offset)
+    # Yazılmış baytlar fstatvfs ölçümüne zaten dahildir.
+    with store.disk_lock:
+        store.uploads[ticket] -= len(block)
+
+
+def _release(store, ticket):
+    with store.disk_lock:
+        store.uploads.pop(ticket, None)
+
+
 def _media(name, head):
     ext = Path(name).suffix.lower()
+    if head.startswith(b"#!") or ext in {
+        ".py", ".sh", ".bash", ".js", ".ts", ".rb", ".go", ".rs", ".java",
+        ".c", ".h", ".cpp", ".cs", ".php", ".pl", ".lua", ".sql", ".ps1",
+    }:
+        return "application/octet-stream"
     if ext in (".jpg", ".jpeg") and head.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if ext == ".png" and head.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -144,10 +203,12 @@ async def stage(source: AsyncIterator[Raw], meta: Obj) -> Obj:
                 chunk=cfg.raw["dosya"]["parca_kib"] * 1024)
     validate_data("file.offer", data)
     tmp = str(uuid4()) + ".tmp"
+    ticket = object()
+    chunks = _Chunks(data["chunk"])
     digest, head, offset = hashlib.sha256(), b"", 0
     try:
         with directory(store.root, "giden") as parent:
-            await _disk(_space, store, cfg, parent, size)
+            await _disk(_reserve, store, cfg, parent, size, ticket)
             with _file(parent, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL) as fd:
                 try:
                     async for block in source:
@@ -157,7 +218,8 @@ async def stage(source: AsyncIterator[Raw], meta: Obj) -> Obj:
                             raise Fault("too_large")
                         head += block[:16-len(head)]
                         digest.update(block)
-                        await _disk(_write, fd, block, offset)
+                        chunks.update(block)
+                        await _disk(_write_upload, store, ticket, fd, block, offset)
                         offset += len(block)
                     data["sha256"] = digest.hexdigest()
                     if offset != size or meta.get("sha256", data["sha256"]) != data["sha256"]:
@@ -166,7 +228,16 @@ async def stage(source: AsyncIterator[Raw], meta: Obj) -> Obj:
                     if not meta.get("kod") and data["mime"] != "application/octet-stream":
                         data["kind"] = "file"
                     await _disk(os.fsync, fd)
-                    await _disk(_move, parent, tmp, fid)
+                    await _disk(chunks.save, store, data)
+                    await _disk(_release, store, ticket)
+                    ticket = None
+                    try:
+                        await _disk(_move, parent, tmp, fid)
+                    except BaseException:
+                        # İptal veya dizin fsync hatası rename sonrasında gelebilir.
+                        if not _exists(parent, tmp):
+                            await _disk(_unlink_copy, parent, fid, "out")
+                        raise
                 finally:
                     try:
                         os.unlink(tmp, dir_fd=parent)
@@ -176,6 +247,9 @@ async def stage(source: AsyncIterator[Raw], meta: Obj) -> Obj:
         raise Fault("conflict") from None
     except OSError:
         raise Fault("storage", retryable=True) from None
+    finally:
+        if ticket is not None:
+            await _disk(_release, store, ticket)
     return {"id": fid, "data": data}
 
 
@@ -308,53 +382,77 @@ def commit(tx: Tx, body: Obj, effect: Effect) -> None:
                   WHERE s=? AND id=?""", (state, state, stream, fid))
 
 
-def next_step(root, row, offset):
+def next_step(store, row, offset):
     """Önceki adımın ACK'i kalıcılaştırılmadan sonraki parçayı hazırla."""
     fid = _id(row["id"])
     if offset == row["size"]:
         return "file.done", dict(file_id=fid, size=offset, sha256=row["sha256"])
     count = min(row["chunk"], row["size"] - offset)
-    with directory(root, "giden") as parent, _file(parent, fid) as fd:
+    with directory(store.root, "giden") as parent, _file(parent, fid) as fd:
+        with store.disk_lock:
+            hashes = store.chunk_hashes.get((row["sha256"], row["chunk"]))
+        if hashes is None:
+            chunks = _Chunks(row["chunk"])
+            _verify(fd, row, chunks)
+            chunks.save(store, row)
+            hashes = chunks.hashes
         if os.fstat(fd).st_size != row["size"]:
             raise Fault("storage")
         raw = os.pread(fd, count, offset)
         if len(raw) != count:
             raise Fault("storage")
-    return "file.chunk", dict(file_id=fid, offset=offset, bytes=b64(raw),
-                              sha256=hashlib.sha256(raw).hexdigest())
+    pos = offset // row["chunk"] * 32
+    digest = hashlib.sha256(raw).digest()
+    if digest != hashes[pos:pos+32]:
+        raise Fault("hash_mismatch")
+    return "file.chunk", dict(file_id=fid, offset=offset, bytes=b64(raw), sha256=digest.hex())
+
+
+def _files(store, direction):
+    last = ""
+    while True:
+        rows = store.write(lambda tx: tx.all("""
+            SELECT files.* FROM files JOIN items USING(s,id)
+            WHERE dir=? AND files.id>? ORDER BY files.id LIMIT 128""", (direction, last)))
+        if not rows:
+            return
+        yield from rows
+        last = rows[-1]["id"]
+
+
+def _known_copy(store, direction, name):
+    fid = _id(name.split(".")[0])
+    if name not in ((fid,) if direction == "out" else (fid+".part", fid+".bin")):
+        return False
+    return store.write(lambda tx: tx.one("""
+        SELECT 1 FROM files JOIN items USING(s,id) WHERE files.id=? AND dir=?
+        AND files.state!='purged'""", (fid, direction)))
 
 
 def recover(store):
-    rows = store.write(lambda tx: tx.all("SELECT files.*,dir FROM files JOIN items USING(s,id)", ()))
     for subdir, direction in (("gelen", "in"), ("giden", "out")):
         with directory(store.root, subdir) as parent:
-            known = set()
-            for row in rows:
-                if row["dir"] != direction:
-                    continue
+            for row in _files(store, direction):
                 fid, state = _id(row["id"]), row["state"]
                 if state == "purged":
-                    # Sahip kararı COMMIT edilmiş, unlink öncesinde kesilmiş olabilir.
                     _unlink_copy(parent, fid, direction)
-                    continue
-                if direction == "out":
-                    known.add(fid)
+                elif direction == "out":
                     if state not in ("failed", "complete"):
                         verify_stage(store.root, fid, row)
-                    continue
-                part, final = fid + ".part", fid + ".bin"
-                known.update((part, final))
-                if _exists(parent, part) and _exists(parent, final):
-                    raise Fault("desync")
-                if state == "complete":
-                    with _file(parent, final) as fd:
-                        _verify(fd, row)
-                elif state != "failed":
-                    _restore(parent, row)
-            for name in os.listdir(parent):
-                if name not in known and not name.endswith(".orphan"):
-                    _id(name.split(".")[0])
-                    _quarantine(parent, name)
+                else:
+                    part, final = fid + ".part", fid + ".bin"
+                    if _exists(parent, part) and _exists(parent, final):
+                        raise Fault("desync")
+                    if state == "complete":
+                        with _file(parent, final) as fd:
+                            _verify(fd, row)
+                    elif state != "failed":
+                        _restore(parent, row)
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name.endswith(".orphan") and not _known_copy(store, direction, name):
+                        _quarantine(parent, name)
 
 
 def queue_step(tx, body):
@@ -426,6 +524,17 @@ def _unlink_copy(parent, fid, direction):
             with _file(parent, name):
                 os.unlink(name, dir_fd=parent)
             os.fsync(parent)
+
+
+def discard_offer(root, fid):
+    try:
+        with directory(root, "gelen") as parent:
+            name = _id(fid) + ".part"
+            with _file(parent, name):
+                os.unlink(name, dir_fd=parent)
+            os.fsync(parent)
+    except OSError:
+        raise Fault("storage") from None
 
 
 def purge_copy(root, row):

@@ -18,6 +18,8 @@ from .sozlesme import Context, Event, Fault, Obj, Peer
 
 SOCKET = Path("/run/kovan.sock")
 BLOCK = 256 * 1024
+_WATCH_LIMIT = 4
+_watchers = {}
 FIELDS = {
     "status": "", "read": "hepsi konu sonra adet isaretleme", "mark": "items",
     "draft.msg": "baslik metin konu yanit otomatik", "draft.call": "name parametre konu otomatik",
@@ -239,13 +241,34 @@ def _reply(rid, data=None, error=None):
 
 
 async def _events(ctx, peer, args, rid, reader, writer):
+    uid = peer.uid
+    count = _watchers.get(uid, 0)
+    if count >= _WATCH_LIMIT:
+        raise Fault("busy", retryable=True)
+    _watchers[uid] = count + 1
+    disconnected = asyncio.create_task(reader.read(1))
+    stream = asyncio.create_task(_send_events(ctx, peer, args, rid, writer))
+    try:
+        done, _ = await asyncio.wait((disconnected, stream), return_when=asyncio.FIRST_COMPLETED)
+        if stream in done:
+            await stream
+    finally:
+        _watchers[uid] -= 1
+        if not _watchers[uid]:
+            del _watchers[uid]
+        disconnected.cancel()
+        stream.cancel()
+        await asyncio.gather(disconnected, stream, return_exceptions=True)
+
+
+async def _send_events(ctx, peer, args, rid, writer):
     from .ayar import authorize
     after = args.get("sonra")
     if after is None:
         after = ctx.store.write(lambda tx: tx.one(
             "SELECT coalesce(max(n),0) AS n FROM events", ())["n"])
     await _send(writer, _reply(rid, {}))
-    while not reader.at_eof() and not ctx.stop.is_set():
+    while not ctx.stop.is_set():
         if getattr(ctx, "fault", None):
             raise Fault("config")
         authorize(peer, "watch", ctx.cfg)
@@ -309,15 +332,28 @@ async def _handle(ctx, peer, op, args, reader, writer, rid):
         await _send(writer, _reply(rid, {}))
         with dosya.bind(ctx.store, cfg):
             staged = await dosya.stage(_blocks(reader, rid, args["size"]), meta)
-        if cfg.rev != ctx.cfg.rev:
-            raise Fault("conflict")
-        authorize(peer, op, ctx.cfg)
-        if args["otomatik"]:
-            ayar.authorize_auto(peer, op, ctx.cfg)
-            if staged["data"]["kind"] == "code" and not cfg.raw["otomatik"]["izinler"]["kod"]:
-                raise Fault("policy")
-        args = dict(args, staged=staged)
-    data = await dispatch(ctx, peer, op, args)
+        try:
+            if cfg.rev != ctx.cfg.rev:
+                raise Fault("conflict")
+            authorize(peer, op, ctx.cfg)
+            if args["otomatik"]:
+                ayar.authorize_auto(peer, op, ctx.cfg)
+                if staged["data"]["kind"] == "code" and not cfg.raw["otomatik"]["izinler"]["kod"]:
+                    raise Fault("policy")
+            data = await dispatch(ctx, peer, op, dict(args, staged=staged))
+        except BaseException:
+            # Belirsiz COMMIT bağlantıyı kapatır. DB yokluğu kanıtlamadan silme.
+            fid = staged["id"]
+            try:
+                saved = ctx.store.write(lambda tx: tx.one("SELECT 1 FROM files WHERE id=?", (fid,)))
+            except Fault:
+                # Kapalı veya erişilemeyen DB için kopyayı kurtarmaya bırak.
+                saved = True
+            if not saved:
+                await asyncio.to_thread(dosya.purge_copy, ctx.root, dict(id=fid, dir="out"))
+            raise
+    else:
+        data = await dispatch(ctx, peer, op, args)
     if op == "fetch":
         _require(_uuid(data["id"]) and _int(data["size"]))
         from .depo import directory

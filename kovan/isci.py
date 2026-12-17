@@ -6,6 +6,7 @@ import os
 import selectors
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -13,7 +14,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import ayar, protokol
-from .araclar import Plan, plan, read_catalog
+from .araclar import Plan, data_file, plan, read_catalog
 from .cerceve import read_frame, write_frame
 from .sozlesme import CLOSED, SCHEMA, TIMEOUT, Fault, Obj
 
@@ -88,12 +89,19 @@ def _execute(spec, stop):
         return _empty("interrupted")
     start = time.monotonic()
     try:
+        if not os.access(spec.argv[0], os.X_OK):
+            return _empty("failed")
+        # Şema değerlerinde / olamaz. Sadece sabit dosya yollarına izin ver.
+        paths = [path for arg in spec.argv[1:] if "/" in arg
+                 and (path := data_file(arg, spec.cwd))]
+        launcher = Path(__file__).with_name("_landlock.py")
         proc = subprocess.Popen(
-            spec.argv, cwd=spec.cwd, env=_ENV, stdin=subprocess.DEVNULL,
+            [sys.executable, "-I", "-S", str(launcher), str(len(paths)), *paths, *spec.argv],
+            cwd=spec.cwd, env=_ENV, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False,
             close_fds=True, start_new_session=True,
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, Fault):
         return _empty("failed")
     with proc:
         try:

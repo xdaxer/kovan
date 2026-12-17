@@ -207,6 +207,26 @@ class Policy(unittest.TestCase):
         self.assertFalse(self.job("take"))
         return {k: job[k] for k in ("trigger_id", "lease", "policy_rev")}
 
+    def test_f1_sor_reason_local_only(self):
+        from kovan.cli import render
+        reason = "gizli\n\x1b|"
+        result = self.job("finish", **self.trigger(), action=dict(type="sor", text="öneri", neden=reason))
+        mid = result["action_id"]
+        from kovan.uygulama import _operation
+        self.raw["onay_kipi"] = "sahip-hesabi"
+        self.raw["yerel"]["sahip"] = "owner"
+        self.ctx.delivery.s = self.s
+        agent_view = _operation(self.tx, self.ctx, self.agent, "preview", {"id": mid})
+        self.assertNotIn("neden", agent_view)
+        draft = _operation(self.tx, self.ctx, self.owner, "preview", {"id": mid})
+        self.assertEqual(draft.get("neden"), reason)
+        self.assertIn(r"\x1b\x7c", render(draft, False))
+        self.assertNotIn("gizli", repr(draft["intent"]))
+        p.approve(self.tx, mid, draft["ozet"], self.owner, self.cfg)
+        self.assertNotIn("gizli", repr(self.ctx.delivery.enqueue.call_args))
+        for table in ("notices", "events", "audit"):
+            self.assertNotIn("gizli", repr(self.tx.all("SELECT * FROM " + table)))
+
     def test_sor(self):
         args = self.trigger()
         action = dict(type="sor", text="öneri", neden="özel")

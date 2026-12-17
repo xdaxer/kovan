@@ -392,6 +392,42 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delays, [n * 1.25 for n in bases])
         self.assertEqual([c.args for c in jitter.call_args_list], [(0, n / 4) for n in bases])
 
+    async def test_f1_bad_signature_retries(self):
+        attempts, waits = [], []
+        ctx = self.a
+
+        class Socket:
+            async def send(self, raw):
+                frame = decode(raw.encode(), 2048)
+                if frame["type"] == "hello":
+                    self.hs = kripto.begin(ctx.me, ctx.peer, "server")
+                    self.hs.accept_hello(frame)
+                    self.reply = self.hs.hello()
+                else:
+                    self.hs.verify_auth(frame)
+                    self.reply = dict(self.hs.auth(), sig="A" * 86)
+
+            async def recv(self):
+                return canonical(self.reply).decode()
+
+            async def close(self, code):
+                attempts.append(code)
+
+        @asynccontextmanager
+        async def dial(url):
+            yield Socket()
+
+        async def sleep(delay):
+            waits.append(delay)
+            if len(waits) == 2:
+                self.b.stop.set()
+
+        with (patch.object(tasima, "_dial", dial), patch.object(asyncio, "sleep", sleep),
+              patch.object(tasima.random, "uniform", return_value=0)):
+            await tasima._retry(self.b)
+        self.assertEqual(attempts, [1008, 1008])
+        self.assertEqual(waits, [1, 2])
+
     async def test_identity_failure_waits_for_change(self):
         def fail(url):
             raise Fault("auth")

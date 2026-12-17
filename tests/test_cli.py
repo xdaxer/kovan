@@ -38,6 +38,18 @@ class Output(unittest.TestCase):
             self.assertLess(len(line)+line.count("界"), 64)
             self.assertTrue(line.startswith(cli.PREFIX))
 
+    def test_f1_distinct_line_markers(self):
+        def content(value):
+            return list(cli._frame({"text": value}, 27))[1:-1]
+        self.assertNotEqual(content("abcdefghijklmnopqrst"), content("abcdefghij\nklmnopqrst"))
+        self.assertNotEqual(content("a\nname = b"),
+                            list(cli._frame({"text": "a", "name": "b"}, 27))[1:-1])
+        lines = content('a"\n' + "z"*30)
+        self.assertIn(r'\x22', lines[0])
+        self.assertTrue(lines[1].startswith(cli.PREFIX + "! "))
+        self.assertTrue(lines[2].startswith(cli.PREFIX + "~ "))
+        self.assertTrue(lines[-1].endswith('"'))
+
     def test_json_safety(self):
         data = dict(text="\n\r\t\x00\x1b\x9b\u202e\u2028\\n", created=0)
         text = cli.render(data, True)
@@ -119,6 +131,24 @@ class Commands(UnixServer):
         self.assertEqual(await self.command("dosya", "al", "1", str(dest)), 0)
         self.assertEqual(dest.read_bytes(), b"test")
         self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+
+    async def test_f1_publish_verified_inode(self):
+        path = self.root / "out"
+        with cli._publish(path) as target:
+            target.write(b"verified")
+            for tmp in self.root.glob(".kovan-*"):
+                if tmp.is_file():
+                    tmp.rename(self.root / "original")
+                    tmp.symlink_to("elsewhere")
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(path.read_bytes(), b"verified")
+
+    async def test_f1_upload_refuses_parent_symlink(self):
+        (self.root / "real").mkdir()
+        (self.root / "real/data").write_bytes(b"test")
+        (self.root / "link").symlink_to("real")
+        self.assertEqual(await self.command("taslak", "dosya", str(self.root/"link/data")), 8)
+        self.assertFalse(self.calls)
 
     async def test_unsafe_file(self):
         fifo = self.root / "fifo"
