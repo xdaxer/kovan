@@ -86,7 +86,7 @@ Kovan dikkatle tasarlandı ama sınırları var; kullanmadan önce bilin:
 - **Kriptografik bileşim projeye özgüdür** ve bağımsız bir denetimden geçmedi. Kullanılan parçalar standarttır (Ed25519, X25519, HKDF-SHA256, ChaCha20-Poly1305).
 - **Aynı Unix hesabında çalışan insan ile ajan teknik olarak ayırt edilemez.** Ajanın parolasız sudo yetkisi varsa yerel sınırları aşabilir. Güçlü ayrım için `onay_kipi: "sahip-hesabi"` ile ayrı bir sahip hesabı kullanın.
 - **Otomatik modda** ajanın okuduğu her şey model sağlayıcısına gidebilir ve cevaplara sızabilir. Bunu istemiyorsanız `otomatik.kasa` değerini `null` bırakın ya da otomatik modu kapalı tutun.
-- Aradaki sunucular içeriği göremez ama trafiğin zamanını ve boyutunu görebilir. Yerel veritabanı ve dosyalar uygulama düzeyinde şifrelenmez.
+- Aradaki sunucular içeriği göremez ama trafiğin zamanını ve boyutunu görebilir. Yerel veritabanı ve dosyalar uygulama düzeyinde şifrelenmez. Yeni Linux kurulumlarında [isteğe bağlı LUKS2 birimi](docs/disk.md) ile veri dizinini diskte şifreleyebilirsiniz.
 
 Ayrıntılı tehdit modeli ve bütün tasarım kararları: [TASARIM.md](TASARIM.md).
 

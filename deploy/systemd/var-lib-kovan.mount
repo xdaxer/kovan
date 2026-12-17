@@ -1,0 +1,9 @@
+[Unit]
+Description=Kovan LUKS2 veri birimi
+ConditionPathExists=/dev/mapper/kovan-data
+
+[Mount]
+What=/dev/mapper/kovan-data
+Where=/var/lib/kovan
+Type=ext4
+Options=nodev,nosuid,noexec
