@@ -105,10 +105,56 @@ def _check_queues(db, legacy):
         expected = _queue_schema(table)
         if legacy == "f1":
             expected = expected.replace(" OR outcome='rejected'", "")
-        if legacy:
+        if legacy in ("f1", "t2"):
             expected = expected.replace("'relay.msg',", "")
         if db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone() != (expected,):
             raise Fault("schema", table)
+
+
+def _check_jobs(db, legacy=False):
+    items = _queue_schema("items")
+    jobs = _queue_schema("auto_jobs")
+    if legacy:
+        items = items.replace("'relay.msg',", "")
+        jobs = """CREATE TABLE auto_jobs (
+    s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT, trigger_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','running','done','skipped','failed')),
+    lease TEXT, uid INTEGER, started INTEGER, policy_rev TEXT NOT NULL, catalog_rev TEXT,
+    action_id TEXT, reason TEXT, created INTEGER NOT NULL, PRIMARY KEY(s,trigger_id),
+    UNIQUE(s,action_id), FOREIGN KEY(s,trigger_id) REFERENCES items(s,id) ON DELETE RESTRICT
+)"""
+    for table, expected in (("items", items), ("auto_jobs", jobs)):
+        if db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone() != (expected,):
+            raise Fault("schema", table)
+
+
+def migrate_talimat(root: Path) -> None:
+    """T2/T3 veritabanını çevrimdışı yükselt. Eski işleri ve öğe numaralarını koru."""
+    _migrate(root, "t4")
+
+
+def _upgrade_jobs(db):
+    # items'a bağlı FK'ler eski tablo adına yönelmemeli. COMMIT öncesi tümünü denetle.
+    db.execute("PRAGMA foreign_keys=OFF")
+    db.execute("PRAGMA legacy_alter_table=ON")
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("ALTER TABLE auto_jobs RENAME TO old_jobs")
+    db.execute("ALTER TABLE items RENAME TO old_items")
+    db.execute(_queue_schema("items"))
+    db.execute("INSERT INTO items SELECT * FROM old_items")
+    db.execute("DELETE FROM sqlite_sequence WHERE name='items'")
+    db.execute("UPDATE sqlite_sequence SET name='items' WHERE name='old_items'")
+    db.execute(_queue_schema("auto_jobs"))
+    db.execute("""INSERT INTO auto_jobs SELECT *,trigger_id,'auto',NULL,NULL,NULL
+                  FROM old_jobs ORDER BY rowid""")
+    db.execute("DROP TABLE old_jobs")
+    db.execute("DROP TABLE old_items")
+    db.execute("CREATE INDEX items_read ON items(s,dir,read_at,n)")
+    db.execute("CREATE INDEX items_thread ON items(s,thread,n)")
+    db.execute("CREATE INDEX jobs_state ON auto_jobs(s,state,created)")
+    db.execute("CREATE INDEX jobs_trigger ON auto_jobs(s,trigger_id,lease)")
+    db.execute("CREATE UNIQUE INDEX running_job ON auto_jobs(state) WHERE state='running'")
+    _check_jobs(db)
 
 
 def migrate_inbox(root: Path) -> None:
@@ -130,20 +176,23 @@ def _migrate(root, legacy):
             _check(backup)
         os.fsync(parent)
         db.row_factory = None
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("ALTER TABLE inbox RENAME TO old_inbox")
-        db.execute(_queue_schema("inbox"))
-        db.execute("""INSERT INTO inbox SELECT s,seq,id,type,digest,
-                   CASE WHEN outcome='accepted' THEN body END,sig,receipt,received,outcome
-                   FROM old_inbox""")
-        db.execute("DROP TABLE old_inbox")
-        db.execute("CREATE INDEX inbox_type ON inbox(s,type,seq)")
-        db.execute("ALTER TABLE outbox RENAME TO old_outbox")
-        db.execute(_queue_schema("outbox"))
-        db.execute("INSERT INTO outbox SELECT * FROM old_outbox")
-        db.execute("DROP TABLE old_outbox")
-        db.execute("CREATE INDEX outbox_state ON outbox(s,state,seq)")
-        _check_queues(db, False)
+        if legacy == "t4":
+            _upgrade_jobs(db)
+        else:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ALTER TABLE inbox RENAME TO old_inbox")
+            db.execute(_queue_schema("inbox"))
+            db.execute("""INSERT INTO inbox SELECT s,seq,id,type,digest,
+                       CASE WHEN outcome='accepted' THEN body END,sig,receipt,received,outcome
+                       FROM old_inbox""")
+            db.execute("DROP TABLE old_inbox")
+            db.execute("CREATE INDEX inbox_type ON inbox(s,type,seq)")
+            db.execute("ALTER TABLE outbox RENAME TO old_outbox")
+            db.execute(_queue_schema("outbox"))
+            db.execute("INSERT INTO outbox SELECT * FROM old_outbox")
+            db.execute("DROP TABLE old_outbox")
+            db.execute("CREATE INDEX outbox_state ON outbox(s,state,seq)")
+            _check_queues(db, False)
         _check(db)
         db.execute("COMMIT")
 
@@ -185,6 +234,8 @@ def _connect(root, create, legacy=False):
                 db.execute("PRAGMA user_version").fetchone() != (1,)):
             raise Fault("storage")
         _check_queues(db, legacy)
+        if not legacy or legacy == "t4":
+            _check_jobs(db, legacy)
         _check(db)
         db.row_factory = sqlite3.Row
         return db

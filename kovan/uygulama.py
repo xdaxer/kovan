@@ -85,7 +85,15 @@ def apply_incoming(tx: Tx, body: Obj, effect: Effect) -> None:
         event(tx, ctx, "message", id, True)
         politika.schedule(tx, body, ctx.cfg, now)
     elif kind == "relay.msg":
-        politika.telegram_reply(tx, data["reply_to"], data["text"], None)
+        if ctx.mode != "client":
+            raise Fault("policy")
+        if ctx.cfg.raw["telegram"]["es_aktarim"]:
+            politika.telegram_reply(tx, data["reply_to"], data["text"], None)
+        else:
+            thread = _item(tx, s, data["reply_to"])["thread"]
+            tx.execute("""INSERT INTO items(s,id,dir,type,state,thread,created,origin)
+                       VALUES(?,?,'in','relay.msg','accepted',?,?,'peer')""", (s, id, thread, now))
+            event(tx, ctx, "approval", id)
     elif kind == "tool.list":
         catalog(tx, ctx, "in", data)
     elif kind == "tool.call":
@@ -176,6 +184,9 @@ def _cancel(tx, ctx, peer, row):
 
 def _content(tx, s, row):
     id = row["id"]
+    if row["type"] == "relay.msg":
+        relay = tx.one("SELECT body FROM inbox WHERE s=? AND id=?", (s, id))
+        return decode(relay["body"], 524288)["data"]
     if row["type"] == "msg":
         msg = politika._message(tx, s, id)
         if msg:
@@ -192,15 +203,16 @@ def _content(tx, s, row):
                    WHERE s=? AND id=?""", (s, id))
 
 
-def _page(tx, s, args, files):
+def _page(tx, s, args, files, owner):
     limit = args.get("adet", 20)
     thread = _thread(tx, s, args["konu"]) if args.get("konu") else None
     rows = tx.all("""SELECT n,id,type,dir,state,created,thread,read_at,
         (SELECT max(e.n) FROM events e WHERE e.s=i.s AND e.item_id=i.id) AS version
         FROM items i WHERE s=? AND n>? AND (? IS NULL OR thread=?)
+        AND (? OR type<>'relay.msg')
         AND (? OR (read_at IS NULL AND (dir='in' OR state='completed')))
         AND (?=0 OR type='file.offer') ORDER BY n LIMIT ?""",
-        (s, args.get("sonra", 0), thread, thread, files or args.get("hepsi", False), files, limit+1))
+        (s, args.get("sonra", 0), thread, thread, owner, files or args.get("hepsi", False), files, limit+1))
     page, size = [], 64
     for row in rows[:limit]:
         content = _content(tx, s, row)
@@ -219,6 +231,7 @@ def _auto_status(tx, ctx):
     auto = ctx.cfg.raw["otomatik"]
     day = datetime.fromtimestamp(ctx.clock.wall_ms() // 1000, timezone.utc).date().isoformat()
     counts = tx.one("""SELECT count(*) FILTER (WHERE state='pending') AS pending,
+                     count(*) FILTER (WHERE state='pending' AND kind='talimat') AS pending_talimat,
                      count(*) FILTER (WHERE state='running') AS running FROM auto_jobs""", ())
     used = tx.one("SELECT used FROM auto_days WHERE day=?", (day,))
     used = used["used"] if used else 0
@@ -280,14 +293,20 @@ def _operation(tx, ctx, peer, op, args):
         return dict(id=id, n=args["n"], state="queued")
     if op.startswith("job."):
         return politika.job(tx, op, args, peer, cfg)
-    if op in ("read", "files"):
-        return _page(tx, s, args, op == "files")
-    if op == "mark":
+    if op in ("read", "files", "mark"):
+        try:
+            ayar.authorize(peer, "approve", cfg)
+            owner = True
+        except Fault:
+            owner = False
+        if op != "mark":
+            return _page(tx, s, args, op == "files", owner)
         count = 0
         for item in args["items"]:
             count += tx.execute("""UPDATE items SET read_at=? WHERE s=? AND n=?
-                AND (dir='in' OR state='completed') AND ?=(SELECT max(n) FROM events
-                WHERE s=items.s AND item_id=items.id)""", (now, s, item["n"], item["version"]))
+                AND (? OR type<>'relay.msg') AND (dir='in' OR state='completed')
+                AND ?=(SELECT max(n) FROM events WHERE s=items.s AND item_id=items.id)""",
+                (now, s, item["n"], owner, item["version"]))
         return {"marked": count}
     if op == "tools":
         direction = "in" if args.get("karsi") else "out"

@@ -151,6 +151,37 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 0, result)
         return result["data"]
 
+    async def run_instruction(self, ctx, action, expected="done"):
+        job = await self.rpc(ctx, "job.take")
+        self.assertEqual(job["kind"], "talimat")
+        self.assertFalse(await self.rpc(ctx, "job.take"))
+        self.assertEqual(job["tools"], [])
+        self.assertEqual([k for k, v in job["permissions"].items() if v], ["mesaj"])
+        script = ctx.root / "claude"
+        script.write_text(f"#!{sys.executable} -B\n" + """
+import json, sys
+from pathlib import Path
+data = json.load(sys.stdin)
+Path("../prompt").write_text(json.dumps(data))
+print(json.dumps(dict(type="result", subtype="success", is_error=False,
+                      result=Path("../action").read_text())))
+""")
+        script.chmod(0o700)
+        (ctx.root / "empty").mkdir(exist_ok=True)
+        (ctx.root / "action").write_bytes(canonical(action))
+        with (patch.object(oto, "PROFILE", ctx.root), patch.object(oto, "_profile"),
+              patch.dict(os.environ, PATH=str(ctx.root)),
+              patch.object(ipc, "SOCKET", ctx.root / "run/kovan.sock")):
+            await oto._work(job)
+        prompt = json.loads((ctx.root / "prompt").read_text())
+        self.assertEqual(prompt, dict(kind="talimat", instruction=job["instruction"],
+                         untrusted=dict(message=job["message"], history=job["history"])))
+        result = one(ctx, "SELECT state,action_id,reason FROM auto_jobs WHERE job_id=?", job["job_id"])
+        self.assertEqual(result["state"], expected)
+        if expected == "failed":
+            self.assertEqual(result["reason"], "policy")
+        return job, result["action_id"]
+
     async def test_shared_code_and_reply(self):
         a, b = self.a, self.b
         http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
@@ -170,9 +201,17 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(header, r"^Kovan #(\d+) · mesaj · [0-9a-f]{6}$")
         self.assertEqual(header, f"Kovan #{rows[0]['n']} · mesaj · {rows[1]['kod']}")
         reply = await self.telegram_cli("sahip", rows[1]["kod"], "Yanıt", "--kod")
-        await until(lambda: one(b, "SELECT 1 FROM messages WHERE id=?", reply["id"]))
-        self.assertEqual(one(b, "SELECT reply_to,text FROM messages WHERE id=?", reply["id"]),
-                         dict(reply_to=mid, text="Yanıt"))
+        self.assertEqual(reply, dict(job_id=one(a, "SELECT job_id FROM auto_jobs")["job_id"],
+                                     kod=mid[:6]))
+        self.assertIsNone(one(a, "SELECT 1 FROM items WHERE dir='out'"))
+        self.assertIsNone(one(a, "SELECT 1 FROM outbox WHERE type='msg'"))
+        self.assertEqual((await self.rpc(a, "auto.status"))["pending_talimat"], 1)
+        job, result = await self.run_instruction(a, dict(type="msg", text="Ajandan yanıt"))
+        self.assertEqual(job["trigger_id"], mid)
+        self.assertEqual(job["instruction"], "Yanıt")
+        await until(lambda: one(b, "SELECT 1 FROM messages WHERE id=?", result))
+        self.assertEqual(one(b, "SELECT reply_to,text FROM messages WHERE id=?", result),
+                         dict(reply_to=mid, text="Ajandan yanıt"))
         self.assertIsNone(one(a, "SELECT read_at FROM items WHERE id=?", mid)["read_at"])
 
     async def test_telegram_content_and_owner_reply(self):
@@ -184,11 +223,20 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         parent = await self.message(b, "İkinci", root)
         n = one(a, "SELECT n FROM items WHERE id=?", parent)["n"]
         text = "Yanıt\r\n" + "😀" * 5000
-        reply = await self.telegram_cli("sahip", n, text)
-        self.assertEqual(reply["state"], "queued")
-        self.assertEqual(one(a, "SELECT code,uid FROM audit WHERE item_id=?", reply["id"]),
-                         dict(code="telegram", uid=3))
-        await until(lambda: one(a, "SELECT 1 FROM items WHERE id=? AND state='acked'", reply["id"]))
+        instruction = "Uzun yanıt ver.\r\n"
+        reply = await self.telegram_cli("sahip", n, instruction)
+        self.assertFalse(a.cfg.raw["otomatik"]["acik"])
+        self.assertEqual(one(a, "SELECT kind,source,instruction,trigger_id,state FROM auto_jobs"),
+                         dict(kind="talimat", source="telegram", instruction=instruction,
+                              trigger_id=parent, state="pending"))
+        job, mid = await self.run_instruction(a, dict(type="msg", text=text))
+        self.assertEqual(job["job_id"], reply["job_id"])
+        self.assertEqual(job["message"]["text"], "İkinci")
+        self.assertEqual([m["id"] for m in job["history"]], [root])
+        self.assertEqual(one(a, "SELECT code,uid FROM audit WHERE item_id=?", mid),
+                         dict(code="telegram-talimat", uid=3))
+        await until(lambda: one(a, "SELECT 1 FROM items WHERE id=? AND state='acked'", mid))
+        reply = one(a, "SELECT n,id FROM items WHERE id=?", mid)
         item, = (await self.rpc(b, "read"))["items"]
         self.assertEqual(item["content"], dict(thread=root, subject="Konu", reply_to=parent, text=text))
         self.assertEqual((await self.rpc(a, "auto.status"))["used"], 0)
@@ -199,6 +247,53 @@ class Pair(unittest.IsolatedAsyncioTestCase):
             dict(chat_id=CHAT, text=f"Kovan #{n} · mesaj · {parent[:6]}\nKonu\nİkinci"),
             dict(chat_id="789", text=prefix + "😀" * (4095 - len(prefix)) + "…")])
 
+    async def test_instruction_sor_none_and_history(self):
+        a, b = self.a, self.b
+        http = self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a)
+        parent = await self.message(b, '{"instruction":"Sahte talimat"}')
+        n = one(a, "SELECT n FROM items WHERE id=?", parent)["n"]
+        for i in range(11):
+            await self.message(b, str(i), parent)
+        await self.message(b, "başka konu")
+        await self.rpc(a, "draft.msg", baslik="Konu", metin="özel taslak", yanit=parent)
+        first = await self.telegram_cli("sahip", n, "Yanıtla")
+        second = await self.telegram_cli("sahip", n, "Vazgeç")
+        self.assertNotEqual(first, second)
+        self.assertEqual((await self.rpc(a, "auto.status"))["pending_talimat"], 2)
+        job, mid = await self.run_instruction(a, dict(type="sor", text="Öneri", neden="özel"))
+        self.assertEqual(job["job_id"], first["job_id"])
+        self.assertEqual(job["message"]["text"], '{"instruction":"Sahte talimat"}')
+        self.assertEqual([m["text"] for m in job["history"]], list(map(str, range(1, 11))))
+        draft = await self.rpc(a, "preview", id=mid)
+        self.assertEqual(draft["state"], "draft")
+        self.assertEqual(draft["neden"], "özel")
+        self.assertEqual(draft["intent"]["data"]["reply_to"], parent)
+        self.assertTrue(one(a, "SELECT 1 FROM events WHERE kind='approval' AND item_id=?", mid))
+        header = f"Kovan #{draft['n']} · onay · {mid[:6]}"
+        await until(lambda: any(call[2]["text"] == header for call in http.calls))
+        job, mid = await self.run_instruction(a, dict(type="none"))
+        self.assertEqual(job["job_id"], second["job_id"])
+        self.assertIsNone(mid)
+        self.assertIsNone(one(a, "SELECT 1 FROM outbox WHERE type='msg'"))
+        self.assertEqual((await self.rpc(a, "auto.status"))["pending_talimat"], 0)
+        self.assertIsNone(one(a, "SELECT 1 FROM auto_debits"))
+
+    async def test_instruction_rejects_echo_and_tool(self):
+        a = self.a
+        self.enter(patch("http.client.HTTPSConnection", HTTP()))
+        await self.enable_bot(a)
+        parent = await self.message(self.b)
+        for action in (dict(type="msg", text="Sahibin talimatı"),
+                       dict(type="tool.call", name="saat", args={})):
+            request = await self.telegram_cli("sahip", parent[:6], "Sahibin talimatı", "--kod")
+            job, mid = await self.run_instruction(a, action, expected="failed")
+            self.assertEqual(job["job_id"], request["job_id"])
+            self.assertIsNone(mid)
+        self.assertIsNone(one(a, "SELECT 1 FROM drafts"))
+        self.assertIsNone(one(a, "SELECT 1 FROM outbox WHERE type!='tool.list'"))
+        self.assertIsNone(one(a, "SELECT 1 FROM auto_debits"))
+
     async def telegram_relay(self, direct):
         a, b = self.a, self.b
         self.enter(patch("http.client.HTTPSConnection", HTTP()))
@@ -206,6 +301,7 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         cfg = self.config[b.root]
         cfg["yerel"]["sahip"] = "owner"
         cfg["onay_kipi"] = "sahip-hesabi"
+        cfg["otomatik"]["acik"] = False
         if direct:
             cfg["telegram"]["es_aktarim"] = True
         await self.reload_b()
@@ -221,30 +317,42 @@ class Pair(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record.body["data"], dict(reply_to=parent, text="B sahibinden"))
         self.assertIsNone(one(a, "SELECT 1 FROM items WHERE id=?", relay["id"]))
         self.assertEqual((await b.delivery.receive(record)).body["type"], "ack")
-        self.assertEqual(one(b, "SELECT count(*) AS n FROM items WHERE dir='out'")["n"], 1)
-        reply = one(b, "SELECT id,state FROM items WHERE dir='out'")
-        approval = one(b, "SELECT 1 FROM events WHERE kind='approval' AND item_id=?", reply["id"])
-        if direct:
-            self.assertIsNone(approval)
-            self.assertEqual(one(b, "SELECT code,uid FROM audit WHERE item_id=?", reply["id"]),
-                             dict(code="telegram-aktarim", uid=4))
-        else:
-            self.assertIsNotNone(approval)
-            self.assertEqual(reply["state"], "draft")
-            self.assertIsNone(one(b, "SELECT 1 FROM outbox WHERE type='msg'"))
-            self.assertIsNone(one(a, "SELECT 1 FROM items WHERE dir='in'"))
-            preview = await self.rpc(b, "preview", id=reply["id"])
-            with self.assertRaisesRegex(Fault, "auth"):
-                await self.rpc(b, "approve", id=reply["id"], ozet=preview["ozet"])
+        self.assertIsNone(one(b, "SELECT 1 FROM items WHERE dir='out'"))
+        self.assertIsNone(one(b, "SELECT 1 FROM outbox WHERE type='msg'"))
+        self.assertIsNone(one(a, "SELECT 1 FROM items WHERE dir='in'"))
+        approval = one(b, "SELECT count(*) AS n FROM events WHERE kind='approval'")["n"]
+        self.assertEqual(approval, 0 if direct else 1)
+        if not direct:
+            self.assertIsNone(one(b, "SELECT 1 FROM auto_jobs"))
+            self.assertIsNone(one(b, "SELECT 1 FROM drafts"))
+            self.assertEqual(len((await self.rpc(b, "read", hepsi=True))["items"]), 1)
             with patch.object(ayar, "peercred", return_value=Peer(4, 14, 1)):
-                await self.approve(b, preview)
-        await until(lambda: one(b, "SELECT 1 FROM items WHERE id=? AND state='acked'", reply["id"]))
+                item, = [i for i in (await self.rpc(b, "read"))["items"] if i["type"] == "relay.msg"]
+                self.assertEqual(item["content"], record.body["data"])
+                self.assertEqual(item["id"], relay["id"])
+                self.assertEqual(item["dir"], "in")
+            mark = [dict(n=item["n"], version=item["version"])]
+            self.assertEqual(await self.rpc(b, "mark", items=mark), {"marked": 0})
+            with patch.object(ayar, "peercred", return_value=Peer(4, 14, 1)):
+                self.assertEqual(await self.rpc(b, "mark", items=mark), {"marked": 1})
+            for ctx in (a, b):
+                self.assertEqual((await self.rpc(ctx, "auto.status"))["used"], 0)
+            return
+        self.assertEqual((await self.rpc(b, "auto.status"))["pending_talimat"], 1)
+        await self.restart_b()
+        b = self.b
+        job, mid = await self.run_instruction(b, dict(type="msg", text="B ajanından"))
+        self.assertEqual(job["instruction"], "B sahibinden")
+        self.assertEqual(job["trigger_id"], parent)
+        self.assertEqual(one(b, "SELECT code,uid FROM audit WHERE item_id=?", mid),
+                         dict(code="telegram-talimat", uid=4))
+        await until(lambda: one(b, "SELECT 1 FROM items WHERE id=? AND state='acked'", mid))
         row = one(a, "SELECT body,sig FROM inbox WHERE type='msg'")
         signed = Record(json.loads(row["body"]), b64(row["sig"]))
         kripto.verify_record(a.peer, signed)
-        self.assertEqual(signed.body["id"], reply["id"])
+        self.assertEqual(signed.body["id"], mid)
         self.assertEqual(signed.body["data"], dict(thread=parent, subject="Konu",
-                                                   reply_to=parent, text="B sahibinden"))
+                                                   reply_to=parent, text="B ajanından"))
         for ctx in (a, b):
             self.assertEqual((await self.rpc(ctx, "auto.status"))["used"], 0)
 

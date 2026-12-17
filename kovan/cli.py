@@ -111,7 +111,7 @@ def render(data: Obj, json_mode: bool) -> str:
     if json_mode:
         return _json(dict(v=1, ok=True, data=data))
     width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
-    trusted = {k: data[k] for k in ("n", "id", "kod", "peer_kid", "ozet") if k in data}
+    trusted = {k: data[k] for k in ("n", "id", "job_id", "kod", "peer_kid", "ozet") if k in data}
     content = {k: v for k, v in data.items() if k not in trusted}
     frames = [content, trusted] if content and trusted else [data]
     return "\n".join(line for frame in frames for line in _frame(frame, width))
@@ -158,6 +158,7 @@ def _parser():
 
     add(main, "durum", "status")
     reply = add(main, "telegram-yanit", "telegram.reply")
+    reply.description = "Sahibin talimatını ajana iletir. Yanıtı ajan yazar ve gönderebilir."
     reply.add_argument("--kimden", choices=("sahip", "es"), required=True)
     target = reply.add_mutually_exclusive_group(required=True)
     target.add_argument("--n", type=_number)
