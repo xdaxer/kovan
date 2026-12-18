@@ -40,6 +40,7 @@ Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna ger
 | Dosya | Varsayılan en çok 200 MiB, 1 MiB'lık şifreli parçalar, SHA-256 doğrulaması, karantina; hiçbir dosya kendiliğinden açılmaz ya da çalıştırılmaz |
 | Onay | Taslak → tam önizleme → özetle onay. İsteğe bağlı olarak onay ayrı bir insan hesabına bağlanabilir |
 | Otomatik mod | Varsayılan kapalı. Mesaj, araç çağırma, araç sunma, dosya ve kod için ayrı izinler; günlük ve konu başına sınır; şüphede sahibe soran "sor" adımı |
+| Kasa sınırı | Koşucu ajan kasayı salt okunur görür. `otomatik.kasa_haric` kasaya göre göreli klasör ve dosyaları tamamen dışarıda bırakır: bunları okuyamaz, onları içine alan üst klasörde arama yapamaz |
 | Ayar dosyası | Bütün özellikler `/etc/kovan/ayarlar.json`'dan açılıp kapanır, servis yeniden başlatılmadan uygulanır; geçersiz ayarda güvenli duruma geçer |
 | Telegram | Varsayılan bildirim yalnız `Kovan #N · tür · KOD` içerir. N yereldir. Altı haneli `kod` iki uçta ve Telegram’da aynıdır. [İçerik ve sahip talimatları](docs/telegram.md) isteğe bağlıdır. Talimatı alan ajan kendi yanıtını yazar. Bu işlem otomatik mod kapalıyken de çalışır ve günlük bütçeyi tüketmez. Bot sohbetleri uçtan uca şifreli değildir |
 

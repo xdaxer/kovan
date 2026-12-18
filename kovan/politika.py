@@ -387,7 +387,8 @@ def _take(tx, s, peer, cfg, now):
     id, lease = row["trigger_id"], b64(secrets.token_bytes(32))
     auto = cfg.raw["otomatik"]
     job = dict(trigger_id=id, lease=lease, policy_rev=cfg.rev, model=auto["model"],
-               kasa=auto["kasa"], message=_message(tx, s, id))
+               kasa=auto["kasa"], kasa_haric=auto.get("kasa_haric", []),
+               message=_message(tx, s, id))
     rev = None
     if row["kind"] == "talimat":
         job.update(kind="talimat", job_id=row["job_id"], instruction=row["instruction"],

@@ -70,6 +70,45 @@ class Hook(unittest.TestCase):
             self.assertFalse(oto.check_tool(dict(tool_name="Read",
                              tool_input={"file_path": str(vault/"file")}), None))
 
+    def test_excluded_paths(self):
+        with temp_root() as root:
+            vault = root/"vault"
+            (vault/"notes/kisisel").mkdir(parents=True)
+            (vault/"notes/genel").mkdir(parents=True)
+            (vault/"notes/kisisel/a.md").touch()
+            (vault/"notes/genel/b.md").touch()
+            (vault/"gizli.md").touch()
+            excluded = ["notes/kisisel", "gizli.md"]
+            def check(name, **args):
+                return oto.check_tool(dict(tool_name=name, tool_input=args), vault, excluded)
+            self.assertTrue(check("Read", file_path=str(vault/"notes/genel/b.md")))
+            self.assertFalse(check("Read", file_path=str(vault/"notes/kisisel/a.md")))
+            self.assertFalse(check("Read", file_path=str(vault/"gizli.md")))
+            self.assertTrue(check("Grep", path=str(vault/"notes/genel"), pattern="x"))
+            # Hariç yolu içine alan üst klasörde arama yapılamaz.
+            for path in (vault, vault/"notes", vault/"notes/kisisel"):
+                self.assertFalse(check("Grep", path=str(path), pattern="x"), path)
+                self.assertFalse(check("Glob", path=str(path), pattern="**/*.md"), path)
+            # Bozuk liste öğesi her şeyi reddeder.
+            self.assertFalse(oto.check_tool(dict(tool_name="Read",
+                             tool_input={"file_path": str(vault/"notes/genel/b.md")}), vault, ["../x"]))
+
+    def test_hook_reads_excluded_from_env(self):
+        with temp_root() as root:
+            vault = root/"vault"
+            (vault/"ozel").mkdir(parents=True)
+            (vault/"ozel/a.md").touch()
+            raw = json.dumps({"tool_name": "Read", "tool_input": {"file_path": str(vault/"ozel/a.md")}}).encode()
+            for env, decision in (({"KOVAN_KASA": str(vault)}, "allow"),
+                                  ({"KOVAN_KASA": str(vault), "KOVAN_KASA_HARIC": '["ozel"]'}, "deny"),
+                                  ({"KOVAN_KASA": str(vault), "KOVAN_KASA_HARIC": '{"x":1}'}, "deny")):
+                out = io.StringIO()
+                with patch.dict("os.environ", env, clear=False), \
+                        patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))), redirect_stdout(out), \
+                        patch("sys.argv", ["kovan-oto", "--izin-denetle"]):
+                    self.assertEqual(oto.main(), 0)
+                self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], decision)
+
     def test_explicit_deny(self):
         for raw in (b"x", b"{}", b'{"tool_name":"Bash","tool_input":{"command":"id"}}'):
             out = io.StringIO()
