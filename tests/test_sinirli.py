@@ -399,6 +399,34 @@ class Bounded(unittest.TestCase):
         self.peer_catalog(HEX)
         self.assert_usage_only(job)
 
+    def test_peer_catalog_change_skips_pending_jobs(self):
+        self.peer_catalog(HEX)
+        self.incoming(T1)
+        self.incoming(T1, "ikinci")
+        self.peer_catalog("b" * 64)
+        self.peer_catalog(HEX)
+        self.assertFalse(self.take())
+        self.assertEqual([(r["state"], r["reason"]) for r in self.jobs()],
+                         [("skipped", "policy")] * 2)
+        fresh = self.incoming(T1, "yeni")
+        self.assertEqual(self.take()["trigger_id"], fresh)
+
+    def test_identical_peer_catalog_preserves_pending_job(self):
+        self.peer_catalog(HEX)
+        self.incoming(T1)
+        self.peer_catalog(HEX)
+        self.assertEqual(self.take()["trigger_id"], T1)
+
+    def test_peer_catalog_change_with_running_and_pending_jobs(self):
+        self.peer_catalog(HEX)
+        self.incoming(T1)
+        job = self.take()
+        self.incoming(T1, "bekleyen")
+        self.peer_catalog("b" * 64)
+        self.assert_usage_only(job)
+        self.assertFalse(self.take())
+        self.assertEqual(self.jobs()[-1]["state"], "skipped")
+
     def test_identical_peer_catalog_preserves_job(self):
         self.peer_catalog(HEX)
         self.incoming(T1)

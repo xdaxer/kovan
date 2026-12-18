@@ -29,9 +29,10 @@ def catalog(tx, ctx, direction, data):
     s = ctx.delivery.s
     tools = canonical(data["tools"])
     if direction == "in":
-        # Katalog geri alınsa bile eski eylem geçersiz kalır. Ölçüm kirası korunur.
-        tx.execute("""UPDATE auto_jobs SET reason='policy'
-                   WHERE s=? AND kind='auto' AND state='running'
+        # Bekleyenleri iptal et. Çalışan işin kirası yalnız ölçüm için sürer.
+        tx.execute("""UPDATE auto_jobs SET reason='policy',
+                   state=CASE WHEN state='pending' THEN 'skipped' ELSE state END
+                   WHERE s=? AND kind='auto' AND state IN ('pending','running')
                    AND NOT EXISTS (SELECT 1 FROM catalogs
                                    WHERE s=? AND dir='in' AND rev=? AND tools=?)""",
                    (s, s, data["rev"], tools))
