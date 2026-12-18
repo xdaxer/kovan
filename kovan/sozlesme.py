@@ -131,6 +131,9 @@ class Event:
     kind: str
     item_id: Id | None
     created: Ms
+    # Olay bir kullanıcı öğesine bağlıysa yerel sıra ve yön. İçerik taşımaz.
+    n: int | None = None
+    dir: str | None = None
 
 
 @dataclass

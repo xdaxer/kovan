@@ -129,12 +129,35 @@ CREATE TABLE events (
 CREATE INDEX events_cursor ON events(s,n);
 CREATE TABLE notices (
     key TEXT NOT NULL PRIMARY KEY,
-    kind TEXT NOT NULL CHECK(kind IN ('message','call','result','file','approval','limit','thread_limit')),
+    kind TEXT NOT NULL CHECK(kind IN ('message','call','result','file','approval','limit','thread_limit',
+                                      'thread_budget','thread_done')),
     item_n INTEGER REFERENCES items(n) ON DELETE RESTRICT, day TEXT,
     state TEXT NOT NULL CHECK(state IN ('pending','sent','failed')),
-    tries INTEGER NOT NULL CHECK(tries >= 0), retry_at INTEGER NOT NULL
+    tries INTEGER NOT NULL CHECK(tries >= 0), retry_at INTEGER NOT NULL,
+    reason TEXT CHECK(reason IN ('tur','butce','sure','olcum')),
+    open_count INTEGER CHECK(open_count >= 0),
+    CHECK((kind='thread_done') = (reason IS NOT NULL AND open_count IS NOT NULL))
 );
 CREATE INDEX notices_retry ON notices(state,retry_at);
+CREATE TABLE thread_tokens (
+    s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT, thread TEXT NOT NULL,
+    used INTEGER NOT NULL CHECK(used >= 0), owner_used INTEGER NOT NULL CHECK(owner_used >= 0),
+    jobs INTEGER NOT NULL CHECK(jobs >= 0), warned INTEGER NOT NULL CHECK(warned IN (0,1)),
+    updated INTEGER NOT NULL, PRIMARY KEY(s,thread),
+    FOREIGN KEY(s,thread) REFERENCES threads(s,id) ON DELETE RESTRICT
+);
+CREATE TABLE auto_halts (
+    s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT, job_id TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK(reason IN ('olcum')), created INTEGER NOT NULL,
+    cleared INTEGER, cleared_by INTEGER, PRIMARY KEY(s,job_id),
+    CHECK((cleared IS NULL) = (cleared_by IS NULL))
+);
+CREATE TABLE decisions (
+    s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT, id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('open','accepted','rejected','deferred')),
+    uid INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(s,id),
+    FOREIGN KEY(s,id) REFERENCES messages(s,id) ON DELETE RESTRICT
+);
 CREATE TABLE audit (
     n INTEGER PRIMARY KEY AUTOINCREMENT, s TEXT NOT NULL REFERENCES streams(s) ON DELETE RESTRICT,
     item_id TEXT, uid INTEGER, action TEXT NOT NULL, digest TEXT, time INTEGER NOT NULL, code TEXT NOT NULL
