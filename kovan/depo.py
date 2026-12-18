@@ -1,6 +1,7 @@
 """Tek SQLite bağlantısı. İşlem gövdeleri eşzamanlıdır ve başka işlem açamaz."""
 
 import os
+import secrets
 import sqlite3
 import stat
 import threading
@@ -203,7 +204,17 @@ def _migrate(root, legacy):
     with closing(_connect(root, False, legacy)) as db, directory(root) as parent:
         name = "kovan.db.pre-" + legacy
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        os.close(os.open(name, flags, 0o600, dir_fd=parent))
+        if legacy == "v11" and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='thread_tokens'").fetchone():
+            return  # _connect tüm yerel tabloları doğruladı.
+        try:
+            os.close(os.open(name, flags, 0o600, dir_fd=parent))
+        except FileExistsError:
+            if legacy != "v11":
+                raise
+            # Önceki denemenin yedeğini değiştirmeden güncel DB'yi yeniden yedekle.
+            name += "." + secrets.token_hex(8)
+            os.close(os.open(name, flags, 0o600, dir_fd=parent))
         with closing(sqlite3.connect(root / "var/lib/kovan" / name)) as backup:
             db.backup(backup)
             _check(backup)
@@ -274,8 +285,9 @@ def _connect(root, create, legacy=False):
         if not legacy:
             _check_local(db)
         elif legacy == "v11" and db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='thread_tokens'").fetchone():
-            raise Fault("conflict", "migration")
+                "SELECT 1 FROM sqlite_master WHERE name IN ('thread_tokens','auto_halts','decisions')"
+        ).fetchone():
+            _check_local(db)
         _check(db)
         db.row_factory = sqlite3.Row
         return db

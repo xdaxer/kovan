@@ -378,6 +378,7 @@ def export_markdown(pages, now_ms):
         if item["reply_to"]:
             lines.append(f"Yanıtladığı: kod {short_code(item['reply_to'])}")
         lines += ["", _fenced(item["text"]), ""]
+    lines += ["> " + pages[0]["not"], ""]
     return "\n".join(lines)
 
 

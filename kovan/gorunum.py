@@ -27,10 +27,22 @@ def _thread_id(tx, s, key):
     return row["id"]
 
 
+# İlk delivery gönderim kararıdır. Sonraki ACK gündem sırasını değiştirmez.
+_LAST = f"""WITH ranked AS (
+    SELECT x.n,x.thread,x.dir,min(e.n) AS seq,
+           row_number() OVER (PARTITION BY x.thread ORDER BY min(e.n) DESC,x.n DESC) AS pos
+    FROM items x JOIN messages y ON y.s=x.s AND y.id=x.id
+    LEFT JOIN events e ON e.s=x.s AND e.item_id=x.id
+        AND e.kind=CASE x.dir WHEN 'in' THEN 'message' ELSE 'delivery' END
+    WHERE x.s=? AND {_DELIVERED}
+    GROUP BY x.n
+) """
+
+
 def threads(tx: Tx, s, args: Obj, owner: bool) -> Obj:
     """kovan konu liste: son hareket, okunmamış sayısı ve son yazan."""
     limit = args.get("adet", 20)
-    rows = tx.all(f"""
+    rows = tx.all(_LAST + """
         SELECT i.n,t.id,t.subject AS konu,i.auto_turns AS oto_tur,
           coalesce(k.used,0) AS token,
           (SELECT count(*) FROM items x JOIN messages y ON y.s=x.s AND y.id=x.id
@@ -42,27 +54,23 @@ def threads(tx: Tx, s, args: Obj, owner: bool) -> Obj:
                AND (? OR x.type<>'relay.msg'))) AS son_hareket,
           (SELECT count(*) FROM items x WHERE x.s=t.s AND x.thread=t.id AND x.read_at IS NULL
            AND (x.dir='in' OR x.state='completed') AND (? OR x.type<>'relay.msg')) AS okunmamis,
-          (SELECT CASE x.dir WHEN 'in' THEN 'karsi' ELSE 'biz' END FROM items x
-           JOIN messages y ON y.s=x.s AND y.id=x.id
-           WHERE x.s=t.s AND x.thread=t.id AND {_DELIVERED}
-           ORDER BY x.n DESC LIMIT 1) AS son_yazan
+          (SELECT CASE x.dir WHEN 'in' THEN 'karsi' ELSE 'biz' END FROM ranked x
+           WHERE x.thread=t.id AND x.pos=1) AS son_yazan
         FROM threads t JOIN items i ON i.s=t.s AND i.id=t.id
         LEFT JOIN thread_tokens k ON k.s=t.s AND k.thread=t.id
         WHERE t.s=? AND i.n>? ORDER BY i.n LIMIT ?""",
-                  (owner, owner, owner, s, args.get("sonra", 0), limit + 1))
+                  (s, owner, owner, owner, s, args.get("sonra", 0), limit + 1))
     page = rows[:limit]
     return {"items": page, "next": page[-1]["n"] if len(rows) > limit else None}
 
 
 def agenda(tx: Tx, s, short: bool) -> Obj:
     """Konunun son teslim edilmiş mesajı gelense yanıt bizden, gidense karşıdan beklenir."""
-    rows = tx.all(f"""
+    rows = tx.all(_LAST + """
         SELECT i.n,i.id,i.thread,i.dir,i.created,t.subject AS konu FROM items i
         JOIN threads t ON t.s=i.s AND t.id=i.thread
-        WHERE i.s=? AND i.type='msg' AND i.n=(
-            SELECT max(x.n) FROM items x JOIN messages y ON y.s=x.s AND y.id=x.id
-            WHERE x.s=i.s AND x.thread=i.thread AND {_DELIVERED})
-        ORDER BY i.n""", (s,))
+        JOIN ranked r ON i.n=r.n AND r.pos=1
+        ORDER BY r.seq,i.n""", (s,))
     incoming, outgoing = [], []
     for row in rows:
         (incoming if row.pop("dir") == "in" else outgoing).append(row)
@@ -266,6 +274,7 @@ def permissions(tx: Tx, ctx, owner: bool) -> Obj:
         row = tx.one("SELECT n FROM items WHERE s=? AND id=?", (s, thread))
         listed.append(dict(id=thread, n=row["n"] if row else None,
                            token=politika.thread_used(tx, s, thread)))
+    runner = politika._enabled(cfg, now) and not halted
     effective = auto["acik"] and not expired and not halted
     server, client = ctx.mode == "server", ctx.mode == "client"
     peer_chat = ayar.has_peer_chat(cfg)
@@ -286,11 +295,10 @@ def permissions(tx: Tx, ctx, owner: bool) -> Obj:
              aciklama="sahip kovan iptal ile gelen çağrıyı reddeder; eşe denied sonucu gider"),
         dict(yol="sistem_kayitlari", acik=True, otomasyondan_bagimsiz=True,
              aciklama="araç ilanı (tool.list), makbuzlar ve onaylı dosyanın parça adımları"),
-        dict(yol="otomatik_yanit", acik=bool(effective and auto["izinler"]["mesaj"]),
+        dict(yol="otomatik_yanit", acik=runner,
              otomasyondan_bagimsiz=False,
              aciklama="kovan-oto gelen mesaja otomatik yanıt veya araç çağrısı önerir"),
-        dict(yol="ajan_otomatik_taslak", acik=bool(effective and any(
-            auto["izinler"][k] for k in ("mesaj", "arac_cagir", "dosya"))),
+        dict(yol="ajan_otomatik_taslak", acik=runner,
              otomasyondan_bagimsiz=False,
              aciklama="ajanın taslak ... --otomatik ile onaysız gönderimi"),
         dict(yol="otomatik_arac_sunumu", acik=bool(effective and auto["izinler"]["arac_sun"]),
@@ -327,13 +335,15 @@ def purge_rows(tx: Tx, s, args: Obj, now: int) -> list:
             JOIN items i USING(s,id) WHERE s=? AND i.dir='out' AND f.state='complete'""", (s,))
     id = None
     if "id" in args:
-        row = tx.one("SELECT id FROM items WHERE s=? AND (id=? OR n=?)", (s, args["id"], args["id"]))
+        row = tx.one("SELECT id FROM items WHERE s=? AND type='file.offer' AND (id=? OR n=?)",
+                     (s, args["id"], args["id"]))
         if not row:
             raise Fault("unknown_ref")
         id = row["id"]
     before = now - args.get("once", 0) * 86400000
     rows = tx.all("""SELECT f.id,i.dir,i.n,f.state,f.name,f.size FROM files f
-        JOIN items i USING(s,id) WHERE s=? AND f.state IN ('complete','failed')
+        JOIN items i USING(s,id) WHERE s=? AND (f.state='complete' OR (f.state='failed'
+        AND (i.dir='out' OR f.next=f.size)))
         AND ((? IS NULL AND f.updated<?) OR f.id=?)""", (s, id, before, id))
     if id and not rows:
         raise Fault("conflict")
@@ -347,5 +357,6 @@ def retention_rows(tx: Tx, s, days: int, now: int) -> list:
 
 
 def untouched(tx: Tx, s) -> int:
-    return tx.one("""SELECT count(*) AS n FROM files WHERE s=?
-                     AND state NOT IN ('complete','failed','purged')""", (s,))["n"]
+    return tx.one("""SELECT count(*) AS n FROM files f JOIN items i USING(s,id)
+                     WHERE s=? AND f.state NOT IN ('complete','purged')
+                     AND (f.state<>'failed' OR (i.dir='in' AND f.next<f.size))""", (s,))["n"]

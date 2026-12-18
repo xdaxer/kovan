@@ -188,13 +188,18 @@ def _skip_thread(tx, s, thread, reason):
                (SELECT id FROM items WHERE s=? AND thread=?)""", (reason, s, s, thread))
 
 
+# Tek iş için yerel üst sınır. Bütçe ayarından bağımsızdır.
+MAX_JOB_TOKENS = 10_000_000
+
+
 def tokens(usage) -> int | None:
     """Claude sonuç JSON'undaki kullanım. Eksik veya bozuksa None, yani ölçüm yok."""
     if (type(usage) is not dict
             or not {"input_tokens", "output_tokens"} <= usage.keys() <= set(USAGE_KEYS)
-            or any(type(v) is not int or not 0 <= v <= 2**40 for v in usage.values())):
+            or any(type(v) is not int or not 0 <= v <= MAX_JOB_TOKENS for v in usage.values())):
         return None
-    return sum(usage.values())
+    total = sum(usage.values())
+    return total if 0 < total <= MAX_JOB_TOKENS else None
 
 
 def _halt(tx, cfg, s, job_id, thread, now):
@@ -647,10 +652,11 @@ def job(tx, op, args, peer, cfg):
     if op == "job.fail":
         _check(args["code"] in FAIL_CODES, "schema")
         state, reason = "failed", args["code"]
-        # usage alanı yoksa model hiç başlamamıştır. null ise başlamış ama ölçülememiştir.
-        if "usage" in args:
-            meter(tx, cfg, s, row, args["usage"], now)
+        # Kiralanan otomatik işte eksik ölçüm de durma nedenidir.
+        if row["kind"] == "auto" or "usage" in args:
+            meter(tx, cfg, s, row, args.get("usage"), now)
     else:
+        _check(row["reason"] != "policy", "policy")
         _check(row["kind"] == "talimat" or _enabled(cfg, now), "policy")
         _check(cfg.rev == row["policy_rev"] == args["policy_rev"], "policy")
         validate_action(args["action"])

@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from kovan import ayar, politika as p
+from kovan import ayar, daemon, politika as p
 from kovan.kripto import public, stream_id
 from kovan.sozlesme import Config, Fault, Peer
 from tests.destek import HEX, FakeClock, identities, temp_root
@@ -317,11 +317,37 @@ class Bounded(unittest.TestCase):
         self.assertEqual(self.jobs()[0]["reason"], "olcum")
         self.assertTrue(p.halted(self.tx, self.s))
 
+    def test_invalidated_job_keeps_lease_for_usage_only(self):
+        self.incoming(T1)
+        job = self.take()
+        daemon._invalidate(self.tx, self.ctx, False)
+        self.incoming(T1, "iki")
+        self.assertFalse(self.take())
+        with self.assertRaisesRegex(Fault, "policy"):
+            self.finish(job)
+        for _ in range(2):
+            self.fail_job(job, code="policy", usage=USAGE)
+        self.assertEqual(self.used()["used"], 120)
+        self.assertTrue(self.take())
+
+    def test_policy_timeout_halts(self):
+        self.incoming(T1)
+        job = self.take()
+        daemon._invalidate(self.tx, self.ctx, True)
+        self.fail_job(job, code="timeout")
+        self.assertTrue(p.halted(self.tx, self.s))
+        self.assertEqual(len(self.notices("thread_done")), 1)
+
+    def test_bad_usage_cannot_send(self):
+        for value in (0, 2**40, p.MAX_JOB_TOKENS):
+            self.assertIsNone(p.tokens(dict(input_tokens=value, output_tokens=value)))
+        self.incoming(T1)
+        result = self.finish(self.take(), usage=dict(input_tokens=0, output_tokens=0))
+        self.assertEqual(result, dict(state="failed", action_id=None))
+        self.assertTrue(p.halted(self.tx, self.s))
+
     def test_fail_usage_semantics(self):
         self.incoming(T1)
-        self.fail_job(self.take(), code="policy")  # model başlamadı
-        self.assertFalse(p.halted(self.tx, self.s))
-        self.incoming(T1, "iki")
         self.fail_job(self.take(), code="schema", usage={"input_tokens": 30, "output_tokens": 2})
         self.assertEqual(self.used()["used"], 32)
         self.assertFalse(p.halted(self.tx, self.s))

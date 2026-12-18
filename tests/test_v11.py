@@ -95,6 +95,16 @@ class Listen(V11):
 
 
 class Threads(V11):
+    async def test_older_draft_sent_after_incoming(self):
+        a, b = self.a, self.b
+        root = await self.message(b)
+        draft = await self.rpc(a, "draft.msg", baslik="Konu", metin="taslak", yanit=root)
+        await self.message(b, "yeni", root)
+        await self.approve(a, draft)
+        self.assertEqual((await self.rpc(a, "threads"))["items"][0]["son_yazan"], "biz")
+        self.assertEqual((await self.rpc(a, "agenda"))["karsidan"][0]["id"], draft["id"])
+
+
     async def test_threads_agenda_are_read_only(self):
         a, b = self.a, self.b
         root = await self.message(b, "Soru?")
@@ -138,7 +148,8 @@ class Threads(V11):
         self.assertEqual((summary["mesaj"], summary["imza"]), (2, {"dogrulandi": 2}))
         self.assertEqual(target.stat().st_mode & 0o777, 0o600)
         text = target.read_text()
-        self.assertIn(gorunum.EXPORT_NOTE, text)
+        self.assertTrue(text.rstrip().endswith("> " + gorunum.EXPORT_NOTE))
+        self.assertEqual(text.count(gorunum.EXPORT_NOTE), 2)
         for raw in ("\x1b", "\x07", "\u202e", "\u2028"):
             self.assertNotIn(raw, text)
         self.assertIn("\\x1b", text)
@@ -221,6 +232,14 @@ class Trace(V11):
 
 
 class Permissions(V11):
+    async def test_tool_only_runner(self):
+        perms = self.config[self.b.root]["otomatik"]["izinler"]
+        perms.update(mesaj=False, arac_cagir=True, dosya=False)
+        await self.reload_b()
+        view = await self.rpc(self.b, "permissions")
+        self.assertTrue(next(p for p in view["yollar"] if p["yol"] == "otomatik_yanit")["acik"])
+
+
     async def test_permissions_view_lists_paths_that_send_while_off(self):
         a, b = self.a, self.b
         view = await self.rpc(a, "permissions")
@@ -273,6 +292,13 @@ class Decisions(V11):
 
 
 class Files(V11):
+    async def test_preview_non_files_are_unknown(self):
+        mid = await self.message(self.b)
+        for key in (mid, 999999):
+            with self.assertRaisesRegex(Fault, "unknown_ref"):
+                await self.rpc(self.a, "purge.preview", id=key)
+
+
     async def test_preview_sender_copy_and_partial_untouched(self):
         a, b = self.a, self.b
         data = os.urandom(70000)
@@ -304,6 +330,12 @@ class Files(V11):
         self.assertTrue(part.exists(), "kısmi aktarım asla silinmez")
         self.assertEqual(one(b, "SELECT state FROM files WHERE id=?", partial)["state"],
                          "transferring")
+        b.store.write(lambda tx: tx.execute("UPDATE files SET state='failed' WHERE id=?", (partial,)))
+        self.assertEqual((await self.rpc(b, "purge.preview", once=1))["items"], [])
+        self.assertEqual((await self.rpc(b, "purge", once=1))["purged"], 0)
+        with self.assertRaisesRegex(Fault, "conflict"):
+            await self.rpc(b, "purge", id=partial)
+        self.assertEqual(part.read_bytes(), b"yarim")
         self.assertEqual(await self.rpc(a, "purge", gonderilen=True),
                          {"purged": 1, "bayt": len(data)})
         self.assertFalse(giden.exists())
@@ -425,6 +457,34 @@ print(json.dumps(doc))
                 self.assertNotIn(secret_text, text)
         view = await self.rpc(b, "permissions")
         self.assertEqual(view["otomasyon"]["konular"][0]["token"], 100)
+
+    async def test_reload_keeps_usage_and_blocks_late_action(self):
+        b = self.b
+        root = await self.message(self.a)
+        job = await self.rpc(b, "job.take")
+        self.config[b.root]["otomatik"]["gunluk_sinir"] = 7
+        await self.reload_b()
+        await self.message(self.a, "ikinci", root)
+        self.assertFalse(await self.rpc(b, "job.take"))
+        ref = dict(trigger_id=job["trigger_id"], lease=job["lease"])
+        usage = dict(input_tokens=80, output_tokens=10)
+        with self.assertRaisesRegex(Fault, "policy"):
+            await self.rpc(b, "job.finish", **ref, policy_rev=job["policy_rev"],
+                           action=dict(type="msg", text="geç"), usage=usage)
+        await self.rpc(b, "job.fail", **ref, code="policy", usage=usage)
+        self.assertEqual(one(b, "SELECT used FROM thread_tokens")["used"], 90)
+        self.assertTrue(await self.rpc(b, "job.take"))
+
+    async def test_restart_notifies_unmeasured_once(self):
+        notices = []
+        self.enter(patch.object(telegram, "_post", lambda *args: notices.append(args[1]) or "sent"))
+        await self.enable_bot(self.b)
+        await self.message(self.a)
+        self.assertTrue(await self.rpc(self.b, "job.take"))
+        for _ in range(2):
+            await self.restart_b()
+            self.assertEqual(one(self.b, "SELECT count(*) AS n FROM notices "
+                                "WHERE kind='thread_done' AND reason='olcum'")["n"], 1)
 
     async def test_missing_usage_stops_automation(self):
         b = self.b

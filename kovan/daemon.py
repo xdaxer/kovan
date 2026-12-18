@@ -66,7 +66,9 @@ def build(mode: str, root: Path, clock: Clock) -> Context:
 
 def _invalidate(tx, ctx, fault):
     tx.execute("""UPDATE auto_jobs SET state='skipped',reason='policy'
-               WHERE state IN ('pending','running')""", ())
+               WHERE state='pending'""", ())
+    # Kirayı koru. Eski eylem artık geçersiz, kullanım bildirimi hâlâ bekleniyor.
+    tx.execute("UPDATE auto_jobs SET reason='policy' WHERE state='running'", ())
     if ctx.delivery:
         uygulama.event(tx, ctx, "fault" if fault else "policy")
     if fault:
@@ -86,6 +88,8 @@ def _demote(tx, ctx):
 def _publish(tx, ctx, changed, restarting):
     cfg, cat, s = ctx.cfg, ctx.catalog, ctx.delivery.s
     now = ctx.clock.wall_ms()
+    if restarting:
+        politika.expire_jobs(tx, now, restart=True, cfg=cfg)
     if changed:
         _invalidate(tx, ctx, False)
     tx.execute("INSERT OR REPLACE INTO meta VALUES('policy_rev',?)", (cfg.rev,))
@@ -261,7 +265,6 @@ async def run(ctx: Context) -> None:
     with politika.bind(ctx):
         try:
             services.on_hup()
-            ctx.store.write(lambda tx: politika.expire_jobs(tx, ctx.clock.wall_ms(), restart=True))
             watcher = asyncio.create_task(ayar.watch(ctx.root, services))
             stopping = asyncio.create_task(ctx.stop.wait())
             try:

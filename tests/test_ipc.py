@@ -68,6 +68,13 @@ class Protocol(UnixServer):
         with self.assertRaises(Fault):
             await ipc.call("status", {})
 
+    async def test_usage_bounds(self):
+        args = dict(trigger_id=ID, lease=b64(bytes(32)), code="timeout")
+        ipc.validate("job.fail", dict(args, usage=dict(input_tokens=1, output_tokens=0)))
+        for value in (0, 2**40, -1, True):
+            with self.assertRaises(Fault):
+                ipc.validate("job.fail", dict(args, usage=dict(input_tokens=value, output_tokens=0)))
+
     async def test_closed_args(self):
         for op, args in (("admin.rev", {"uid": 0}), ("read", {"adet": True}),
                          ("approve", {"id": ID, "ozet": "x"}), ("cancel", {"id": "123"}),

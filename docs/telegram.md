@@ -24,7 +24,7 @@ Bildirime verdiğin yanıt, kendi ajanına bir yazma talimatıdır. Örneğin �
    /opt/kovan/venv/bin/python -I -c 'from pathlib import Path; from kovan.depo import migrate_yerel; migrate_yerel(Path("/"))'
    ```
 
-Her geçiş önce aynı dizinde yedek oluşturur. İlk adım `kovan.db.pre-t2`, ikinci adım `kovan.db.pre-t4`, üçüncü adım `kovan.db.pre-v11` adını kullanır. Var olan yedeğin üzerine yazılmaz. Yedekler açık metin içerir. Yeterli boş alan ayır ve yedekleri ana DB gibi koru. Hata olursa hizmetleri kapalı tut. İki uçta da ayar doğrulaması ve geçiş başarılı olunca önce A'yı, ardından B'yi başlat. Botun yanıt alımını en son aç.
+Her geçiş önce aynı dizinde yedek oluşturur. İlk adım `kovan.db.pre-t2`, ikinci adım `kovan.db.pre-t4`, üçüncü adım `kovan.db.pre-v11` adını kullanır. Var olan yedeğin üzerine yazılmaz. `migrate_yerel` tamamlanmış v1.1 şemasını doğrular ve tekrar çağrıldığında yeni yedek oluşturmadan başarıyla döner. Yükseltme işlemi geri alınmışsa hizmetler kapalıyken aynı komutu yeniden çalıştırabilirsin. Önceki yedek korunur ve yeni yedeğe rastgele bir son ek verilir. Eksik v1.1 tablolarını içeren tutarsız şemada işlem durur. Yedekler açık metin içerir. Yeterli boş alan ayır ve yedekleri ana DB gibi koru. Hata olursa hizmetleri kapalı tut. İki uçta da ayar doğrulaması ve geçiş başarılı olunca önce A'yı, ardından B'yi başlat. Botun yanıt alımını en son aç.
 
 ## Gizlilik ve ortak bot
 

@@ -2,6 +2,7 @@ import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from unittest.mock import patch
 
 from kovan.depo import Store, migrate_talimat, migrate_yerel
 from kovan.sozlesme import Fault
@@ -111,8 +112,13 @@ INSERT INTO notices VALUES('limit:2026-01-01','limit',NULL,'2026-01-01','pending
         with self.assertRaises(Fault) as caught:
             Store.open(self.root, self.clock)
         self.assertEqual((caught.exception.code, caught.exception.field), ("schema", "notices"))
-        migrate_yerel(self.root)
         backup = self.path.with_name("kovan.db.pre-v11")
+        with patch("kovan.depo._upgrade_local", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                migrate_yerel(self.root)
+        original = backup.read_bytes()
+        migrate_yerel(self.root)
+        self.assertEqual(len(list(backup.parent.glob("kovan.db.pre-v11.*"))), 1)
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
         with closing(Store.open(self.root, self.clock)) as store:
             def verify(tx):
@@ -133,8 +139,9 @@ INSERT INTO notices VALUES('limit:2026-01-01','limit',NULL,'2026-01-01','pending
                 self.assertFalse(tx.all("PRAGMA foreign_key_check", ()))
             store.write(verify)
         # Tekrar çalıştırma yedeğin üzerine yazmaz ve şemayı değiştirmez.
-        with self.assertRaisesRegex(Fault, "conflict"):
-            migrate_yerel(self.root)
+        migrate_yerel(self.root)
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(len(list(backup.parent.glob("kovan.db.pre-v11.*"))), 1)
 
     def test_offline_instruction_upgrade(self):
         self.store.close()

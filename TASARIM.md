@@ -1520,7 +1520,7 @@ Son kapı iki Python sürümünde `python -m unittest discover -s tests -t . -v`
 2. Konu tur sınırı: `otomatik.konu_tur_siniri` (tamsayı, 0 = kapalı, 1–1000). Aynı konuda art arda bu kadar otomatik giden mesajdan sonra o konuda otomatik üretim durur; sahibin `kovan oto devam <konu>` komutu sayacı sıfırlar. Elle (onaylı) bir mesaj da sayacı sıfırlar. Telegram talimatı sıfırlamaz. Örnek değer 10 olur. Yalnız günlük sınır için 0 seçilir. Sınıra gelince `limit` olayı ve `Kovan · konu sınırı` bildirimi.
 3. B tarafı `onay_kipi: "sahip-hesabi"` kullanır; ajan kendi taslağını onaylayamaz, otomatik izinler bundan bağımsızdır. Şema zaten destekler.
 4. Değişiklik yok (gizlilik şüphesinde `sor`).
-5. Disk: `kovan durum` gelen/giden karantina boyutlarını gösterir; `kovan dosya temizle ID|--once GUN` yalnız sahip rolüyle, tamamlanmış ya da başarısız aktarımların yerel kopyasını siler, DB kaydı `purged` olarak kalır. v1.1'de otomatik silme yalnız sahibin açık `dosya.saklama_gun` veya `dosya.gonderilen_sil` ayarıyla yapılır, Ek D.4.
+5. Disk: `kovan durum` gelen/giden karantina boyutlarını gösterir; `kovan dosya temizle ID|--once GUN` yalnız sahip rolüyle, tamamlanmış aktarımların, başarısız giden aktarımların ve tüm baytları alınmış ancak doğrulanamamış gelen aktarımların yerel kopyasını siler, DB kaydı `purged` olarak kalır. v1.1'de otomatik silme yalnız sahibin açık `dosya.saklama_gun` veya `dosya.gonderilen_sil` ayarıyla yapılır, Ek D.4.
 
 ## Ek B. Ortak bot ile karşı tarafa bildirim
 
@@ -1587,6 +1587,8 @@ v1.1 yalnız yerel davranışı değiştirir. Tel protokolü, kayıt türleri, i
 - Ortak kapı sırası ölçüm durması, süre, kapsam ve konu bütçesidir. Kapı `_enabled`, iş yaratma, `job.take`, öneri, otomatik onay ve günlük bütçe borcunda aynı işlemle yeniden sınanır. İzin veya kapsam iş alındıktan sonra değişirse eylem reddedilir.
 - Ajanın doğrudan `--otomatik` taslağı da aynı kapıdan geçer. Sahip onayı ve Telegram talimatı kapıdan geçmez. Günlük sınır ve tur sınırı ayrıca sürer.
 - Koşucu `claude -p --output-format json` çıktısındaki `usage` alanından `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` toplamını alır. Eylem reddedilse veya süreç sıfır dışı çıkış verse de ölçüm `job.finish` veya `job.fail` ile bildirilir.
+- Koşucu UID’si ölçümün kaynağı olarak güvenilen hesaptır. Daemon sağlayıcı faturasını bağımsız doğrulamaz. Bu hesabı ayrı tut ve yalnız denetlenen koşucuya ver. Tek işin toplamı 1–10.000.000 token aralığında olmalıdır. Üst sınır yerel bir tutarlılık denetimidir. Koşucu geçersiz ölçümü null olarak iletir.
+- Ayar veya katalog değiştiğinde bekleyen işler iptal edilir. Çalışan işin eski eylemi reddedilir. İş kendi kira süresi boyunca yalnız harcama bildirimi için tutulur ve başka iş alınamaz. Otomatik işte ölçümsüz hata, kira süresinin dolması veya yeniden başlatma ölçüm durması oluşturur. İlk geçerli ayarla kapanış bildirimi değerlendirilir.
 - Kalıcı `thread_tokens` satırı (akış, konu) başına otomatik kullanımı `used`, talimat kullanımını `owner_used` olarak tutar. Bütçe yalnız `used` üzerinden hesaplanır. Sayaç yeniden başlatmada korunur.
 - `used` bütçenin %80'ine ulaştığında bir kez `limit` olayı ve etkinse `Kovan · konu bütçesi %80 · KOD` bildirimi yazılır. %100'de konudaki bekleyen otomatik işler `konu_token` nedeniyle atlanır, yeni otomatik iş başlamaz.
 - Ölçümsüz biten, ölçümü null bildiren veya lease süresi dolan otomatik iş `auto_halts` satırı açar. Bu durumda otomasyon bütün akışta durur ve `kovan oto durum` `olcum_durmasi` gösterir. Yalnız sahip `kovan oto olcum-sifirla` ile durmayı kaldırır. İşlem denetime yazılır.
@@ -1609,6 +1611,7 @@ v1.1 yalnız yerel davranışı değiştirir. Tel protokolü, kayıt türleri, i
 ### D.4 Disk farkındalıklı temizlik
 
 - `dosya temizle ... --onizle` silinecek kopyaları, kazanılacak baytı ve dokunulmayan süren aktarım sayısını gösterir, hiçbir şey silmez. Gerçek temizlik silinen bayt sayısını döndürür.
+- Yarım kalmış başarısız gelen aktarımların `.part` dosyaları kimlikle veya tarihle silinemez. Dosya olmayan kimlikler ve bulunmayan kayıtlar önizlemede aynı `unknown_ref` yanıtını verir.
 - `--gonderilen` yalnız `complete` giden dosyaların gönderen kopyasını siler. Süren veya kısmi aktarımlara dokunulmaz.
 - `dosya.gonderilen_sil: true` gönderen kopyayı yalnız alıcının imzalı `file.done` makbuzu `complete=true` ve yerel dosya tamamlanmış olduğunda siler.
 - `dosya.saklama_gun` 0 (kapalı, varsayılan) veya 1–3650 olur. Açıkken kovand saatte bir yalnız bu süreyi aşmış tamamlanmış aktarımların yerel kopyasını siler. Kayıtlar `purged` olarak kalır.

@@ -164,20 +164,14 @@ def validate_action(action):
                               "reply_to": None, "subject": "x", "text": action[key]})
 
 
-USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
-              "cache_read_input_tokens")
-
-
 def _usage(obj):
     """Yalnız sayısal token alanları. Eksik veya bozuk ölçüm None olur, uydurulmaz."""
+    from .politika import USAGE_KEYS, tokens
     usage = obj.get("usage") if isinstance(obj, dict) else None
     if not isinstance(usage, dict):
         return None
     picked = {k: usage[k] for k in USAGE_KEYS if k in usage}
-    if ("input_tokens" not in picked or "output_tokens" not in picked
-            or any(type(v) is not int or not 0 <= v <= 2**40 for v in picked.values())):
-        return None
-    return picked
+    return picked if tokens(picked) is not None else None
 
 
 def _result(raw, meter=None):
