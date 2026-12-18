@@ -537,6 +537,25 @@ def discard_offer(root, fid):
         raise Fault("storage") from None
 
 
+def copy_size(root, row) -> int:
+    """Yerel Kovan kopyasının diskteki boyutu. Symlink izlenmez, yoksa 0."""
+    fid = _id(row["id"])
+    names = (fid,) if row["dir"] == "out" else (fid + ".part", fid + ".bin")
+    total = 0
+    try:
+        with directory(root, "giden" if row["dir"] == "out" else "gelen") as parent:
+            for name in names:
+                try:
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+    except OSError:
+        raise Fault("storage") from None
+    return total
+
+
 def purge_copy(root, row):
     """Yalnız DB'de sahip kararı kalıcılaştıktan sonra çağrılır."""
     try:

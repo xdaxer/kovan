@@ -564,13 +564,13 @@ print(json.dumps(dict(type="result", subtype="success", is_error=False,
         self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), digest)
         for ctx, name in ((a, "giden"), (b, "gelen")):
             self.assertEqual((await self.rpc(ctx, "status"))["disk"][name], len(source))
-        self.assertEqual(await self.rpc(b, "purge", id=file["n"]), {"purged": 1})
+        self.assertEqual(await self.rpc(b, "purge", id=file["n"]), {"purged": 1, "bayt": len(source)})
         with patch.object(ipc, "SOCKET", b.root / "run/kovan.sock"):
             with self.assertRaisesRegex(Fault, "conflict"):
                 await ipc.fetch({"id": fid}, io.BytesIO())
-        self.assertEqual(await self.rpc(a, "purge", once=1), {"purged": 0})
+        self.assertEqual(await self.rpc(a, "purge", once=1), {"purged": 0, "bayt": 0})
         a.store.write(lambda tx: tx.execute("UPDATE files SET updated=0", ()))
-        self.assertEqual(await self.rpc(a, "purge", once=1), {"purged": 1})
+        self.assertEqual(await self.rpc(a, "purge", once=1), {"purged": 1, "bayt": len(source)})
         await self.restart_b()
         for ctx, name in ((a, "giden"), (self.b, "gelen")):
             self.assertEqual((await self.rpc(ctx, "status"))["disk"][name], 0)
@@ -686,7 +686,7 @@ print(json.dumps(dict(type="result", subtype="success", is_error=False, result=j
             with self.assertRaisesRegex(Fault, "auth"):
                 await self.rpc(self.b, op, id=1)
         with patch.object(ayar, "peercred", return_value=Peer(4, 14, 1)):
-            self.assertEqual(await self.rpc(self.b, "purge", once=2), {"purged": 0})
+            self.assertEqual(await self.rpc(self.b, "purge", once=2), {"purged": 0, "bayt": 0})
         for cmd, op, args in (("oto devam 1", "auto.resume", {"id": 1}),
                               ("dosya temizle 2", "purge", {"id": 2}),
                               ("dosya temizle --once 3", "purge", {"once": 3})):

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from . import araclar, ayar, dosya, kripto, politika
+from . import araclar, ayar, dosya, gorunum, ipc, kripto, politika
 from .protokol import canonical, decode, validate_data
 from .sozlesme import Context, Effect, Fault, Obj, Peer, Tx
 
@@ -235,9 +235,16 @@ def _auto_status(tx, ctx):
                      count(*) FILTER (WHERE state='running') AS running FROM auto_jobs""", ())
     used = tx.one("SELECT used FROM auto_days WHERE day=?", (day,))
     used = used["used"] if used else 0
+    scope = ayar.automation(ctx.cfg.raw)
+    expired = politika.expired(ctx.cfg, ctx.clock.wall_ms())
+    halted = ctx.delivery is not None and politika.halted(tx, ctx.delivery.s)
     reason = None
     if not auto["acik"]:
         reason = "disabled"
+    elif halted:
+        reason = "olcum"
+    elif expired:
+        reason = "bitis"
     elif used >= auto["gunluk_sinir"]:
         reason = "limit"
     try:
@@ -249,26 +256,36 @@ def _auto_status(tx, ctx):
         reason = "clock"
     return dict(acik=auto["acik"], izinler=auto["izinler"], day=day, used=used,
                 limit=auto["gunluk_sinir"], konu_tur_siniri=auto["konu_tur_siniri"],
-                reason=reason, **counts)
+                kapsam=scope["kapsam"], konular=len(scope["konular"]), bitis=scope["bitis"],
+                suresi_doldu=expired, olcum_durmasi=halted,
+                konu_token_butcesi=scope["konu_token_butcesi"], reason=reason, **counts)
 
 
-def _purge(tx, ctx, args, peer):
+def mark_purged(tx, ctx, rows, uid, code):
+    """DB kararı önce kalıcılaşır. Kopya silme COMMIT sonrasında, kesintide recover() ile."""
     s, now = ctx.delivery.s, ctx.clock.wall_ms()
-    id = _item(tx, s, args["id"])["id"] if "id" in args else None
-    before = now - args.get("once", 0) * 86400000
-    rows = tx.all("""SELECT f.id,i.dir,i.n FROM files f JOIN items i USING(s,id)
-        WHERE s=? AND f.state IN ('complete','failed')
-        AND ((? IS NULL AND f.updated<?) OR f.id=?)""", (s, id, before, id))
-    if id and not rows:
-        raise Fault("conflict")
     for row in rows:
         fid = row["id"]
         tx.execute("UPDATE files SET state='purged',updated=? WHERE s=? AND id=?", (now, s, fid))
         tx.execute("UPDATE items SET state='purged' WHERE s=? AND id=?", (s, fid))
-        tx.execute("INSERT INTO audit(s,item_id,uid,action,time,code) VALUES(?,?,?,'purge',?,'approved')",
-                   (s, fid, peer.uid, now))
+        tx.execute("INSERT INTO audit(s,item_id,uid,action,time,code) VALUES(?,?,?,'purge',?,?)",
+                   (s, fid, uid, now, code))
         event(tx, ctx, "delivery", fid)
     return rows
+
+
+def _purge(tx, ctx, args, peer):
+    rows = gorunum.purge_rows(tx, ctx.delivery.s, args, ctx.clock.wall_ms())
+    return mark_purged(tx, ctx, rows, peer.uid, "approved")
+
+
+def retention(tx, ctx):
+    """dosya.saklama_gun > 0 ise tamamlanmış aktarımların yerel kopyaları. Aksi hâlde hiçbiri."""
+    days = ctx.cfg.raw["dosya"].get("saklama_gun", 0)
+    if not days or ctx.delivery is None:
+        return []
+    rows = gorunum.retention_rows(tx, ctx.delivery.s, days, ctx.clock.wall_ms())
+    return mark_purged(tx, ctx, rows, None, "retention")
 
 
 def _operation(tx, ctx, peer, op, args):
@@ -315,6 +332,25 @@ def _operation(tx, ctx, peer, op, args):
                     changed=row["changed"] if row else None)
     if op == "purge":
         return _purge(tx, ctx, args, peer)
+    if op in ("threads", "trace", "decisions"):
+        owner = ipc.is_owner(peer, cfg)
+        if op == "threads":
+            return gorunum.threads(tx, s, args, owner)
+        if op == "trace":
+            return gorunum.trace(tx, s, args, owner)
+        return gorunum.decisions(tx, s, args)
+    if op == "agenda":
+        return gorunum.agenda(tx, s, args.get("kisa", False))
+    if op == "export":
+        return gorunum.export_page(tx, ctx, args)
+    if op == "permissions":
+        return gorunum.permissions(tx, ctx, ipc.is_owner(peer, cfg))
+    if op == "decision.set":
+        return gorunum.set_decision(tx, s, args, peer.uid, now)
+    if op == "auto.unhalt":
+        return {"cleared": politika.unhalt(tx, s, peer.uid, now)}
+    if op == "purge.preview":
+        return {"rows": gorunum.purge_rows(tx, s, args, now), "untouched": gorunum.untouched(tx, s)}
     row = _item(tx, s, args["id"])
     id = row["id"]
     if op == "auto.resume":
@@ -390,9 +426,19 @@ async def dispatch(ctx: Context, peer: Peer, op: str, args: Obj) -> Obj:
     with politika.bind(ctx):
         data = ctx.store.write(perform)
     if op == "purge":
+        freed = 0
         for row in data:
+            freed += await asyncio.to_thread(dosya.copy_size, ctx.root, row)
             await asyncio.to_thread(dosya.purge_copy, ctx.root, row)
-        return {"purged": len(data)}
+        return {"purged": len(data), "bayt": freed}
+    if op == "purge.preview":
+        items = []
+        for row in data["rows"]:
+            disk = await asyncio.to_thread(dosya.copy_size, ctx.root, row)
+            items.append(dict(row, disk=disk))
+        return {"items": items, "toplam_bayt": sum(item["disk"] for item in items),
+                "dokunulmayan_devam_eden": data["untouched"],
+                "not": "Önizleme hiçbir şeyi silmez. Devam eden veya kısmi aktarımlar aday olmaz."}
     if op in ("approve", "cancel", "job.finish", "telegram.reply") or args.get("otomatik"):
         ctx.wake.set()
     return data

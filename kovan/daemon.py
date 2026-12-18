@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from . import araclar, ayar, ipc, isci, politika, tasima, telegram, uygulama
+from . import araclar, ayar, dosya, ipc, isci, politika, tasima, telegram, uygulama
 from .cli import read_identity
 from .depo import Store
 from .protokol import decode
@@ -110,7 +110,7 @@ def _publish(tx, ctx, changed, restarting):
 
 def _take_call(tx, ctx):
     now, s = ctx.clock.wall_ms(), ctx.delivery.s
-    politika.expire_jobs(tx, now)
+    politika.expire_jobs(tx, now, cfg=ctx.cfg)
     call = tx.one("""SELECT id AS call_id,rev,name,args FROM calls
                   WHERE s=? AND state='ready' ORDER BY rowid LIMIT 1""", (s,))
     if call:
@@ -136,6 +136,32 @@ async def _worker(ctx):
             outcome = "interrupted"
         ctx.store.write(lambda tx: uygulama.result(tx, ctx, call["call_id"], outcome))
         ctx.wake.set()
+
+
+HOUSEKEEPING_S = 30
+RETENTION_S = 3600
+
+
+async def _housekeeping(ctx):
+    """Süre dolumunda kapanış bildirimi. Saklama temizliği yalnız dosya.saklama_gun > 0 iken."""
+    last = None
+    while not ctx.stop.is_set() and not ctx.fault:
+        rows = []
+        try:
+            with politika.bind(ctx):
+                ctx.store.write(lambda tx: politika.housekeeping(tx, ctx.cfg, ctx.clock.wall_ms()))
+                if last is None or ctx.clock.monotonic() - last >= RETENTION_S:
+                    rows = ctx.store.write(lambda tx: uygulama.retention(tx, ctx))
+                    last = ctx.clock.monotonic()
+            for row in rows:
+                await asyncio.to_thread(dosya.purge_copy, ctx.root, row)
+        except Fault:
+            # Geçici depo hatası hizmeti durdurmaz. Silinemeyen kopyayı recover() tamamlar.
+            pass
+        try:
+            await asyncio.wait_for(ctx.stop.wait(), HOUSEKEEPING_S)
+        except asyncio.TimeoutError:
+            pass
 
 
 class _Services:
@@ -192,7 +218,7 @@ class _Services:
             ctx.fault = Fault(exc.code, exc.field)
             if close:
                 ctx.store.write(lambda tx: _invalidate(tx, ctx, True))
-                await self.cancel("transport", "worker", "telegram")
+                await self.cancel("transport", "worker", "telegram", "housekeeping")
             return
 
         reconnect = (not old.rev or old.raw["dinle"] != state.raw["dinle"]
@@ -225,6 +251,8 @@ class _Services:
             self.start("worker", _worker)
         if "telegram" not in self.tasks:
             self.start("telegram", telegram.deliver)
+        if "housekeeping" not in self.tasks:
+            self.start("housekeeping", _housekeeping)
 
 
 async def run(ctx: Context) -> None:
