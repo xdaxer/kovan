@@ -27,8 +27,16 @@ def event(tx, ctx, kind, id=None, notify=False):
 
 def catalog(tx, ctx, direction, data):
     s = ctx.delivery.s
+    tools = canonical(data["tools"])
+    if direction == "in":
+        # Katalog geri alınsa bile eski eylem geçersiz kalır. Ölçüm kirası korunur.
+        tx.execute("""UPDATE auto_jobs SET reason='policy'
+                   WHERE s=? AND kind='auto' AND state='running'
+                   AND NOT EXISTS (SELECT 1 FROM catalogs
+                                   WHERE s=? AND dir='in' AND rev=? AND tools=?)""",
+                   (s, s, data["rev"], tools))
     tx.execute("""INSERT OR REPLACE INTO catalogs VALUES(?,?,?,?,?)""",
-               (s, direction, data["rev"], canonical(data["tools"]), ctx.clock.wall_ms()))
+               (s, direction, data["rev"], tools, ctx.clock.wall_ms()))
 
 
 def call_state(tx, s, id, state):

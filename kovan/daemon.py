@@ -85,17 +85,18 @@ def _demote(tx, ctx):
             uygulama.event(tx, ctx, "approval", row["id"], not ctx.fault)
 
 
-def _publish(tx, ctx, changed, restarting):
+def _publish(tx, ctx, changed, recovering, *, startup):
     cfg, cat, s = ctx.cfg, ctx.catalog, ctx.delivery.s
     now = ctx.clock.wall_ms()
-    if restarting:
-        politika.expire_jobs(tx, now, restart=True, cfg=cfg)
+    if recovering:
+        # Ayar hatasında işçi iptal edilir, dış koşucunun kirası ise sürer.
+        politika.expire_jobs(tx, now, restart=startup, cfg=cfg)
     if changed:
         _invalidate(tx, ctx, False)
     tx.execute("INSERT OR REPLACE INTO meta VALUES('policy_rev',?)", (cfg.rev,))
     for row in tx.all("""SELECT id,state FROM calls WHERE s=? AND
             ((? AND state='running') OR (state IN ('pending_owner','ready') AND rev<>?))""",
-            (s, restarting, cat.rev)):
+            (s, recovering, cat.rev)):
         status = "interrupted" if row["state"] == "running" else "invalid"
         uygulama.result(tx, ctx, row["id"], status)
     auto = cfg.raw["otomatik"]
@@ -228,8 +229,9 @@ class _Services:
         reconnect = (not old.rev or old.raw["dinle"] != state.raw["dinle"]
                      or old.raw["es"]["url"] != state.raw["es"]["url"])
         changed = old.rev != state.rev or (ctx.catalog is not None and ctx.catalog.rev != cat.rev)
-        restarting = first or ctx.fault is not None
-        if ctx.delivery and restarting:
+        startup = ctx.catalog is None
+        recovering = startup or ctx.fault is not None
+        if ctx.delivery and recovering:
             recovery = asyncio.create_task(asyncio.to_thread(ctx.delivery.recover))
             try:
                 await asyncio.shield(recovery)
@@ -241,7 +243,7 @@ class _Services:
             ctx.cfg, ctx.catalog, ctx.fault = state, cat, None
             if ctx.delivery:
                 ctx.delivery.cfg = state
-                _publish(tx, ctx, changed, restarting)
+                _publish(tx, ctx, changed, recovering, startup=startup)
 
         ctx.store.write(publish)
         if reconnect:

@@ -1,10 +1,12 @@
 """v1.1 madde 5: sınırlı tartışma, konu başına token bütçesi ve içeriksiz kapanış."""
 
+import asyncio
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from kovan import ayar, daemon, politika as p
+from kovan import ayar, daemon, politika as p, uygulama
 from kovan.kripto import public, stream_id
 from kovan.sozlesme import Config, Fault, Peer
 from tests.destek import HEX, FakeClock, identities, temp_root
@@ -329,6 +331,80 @@ class Bounded(unittest.TestCase):
             self.fail_job(job, code="policy", usage=USAGE)
         self.assertEqual(self.used()["used"], 120)
         self.assertTrue(self.take())
+
+    def services(self):
+        ctx = self.ctx
+        ctx.root, ctx.mode = Path("/test"), "server"
+        ctx.fault = ctx.catalog = None
+        ctx.stop, ctx.wake = asyncio.Event(), asyncio.Event()
+        ctx.store = Mock()
+        ctx.store.write.side_effect = lambda fn: fn(self.tx)
+        self.raw["dinle"] = {}
+        self.raw["es"]["url"] = ""
+        services = daemon._Services(ctx)
+        services.start = Mock()
+        catalog = SimpleNamespace(rev=HEX, public=[])
+        for mock in (patch.object(ayar, "remote", return_value=None),
+                     patch.object(daemon.araclar, "read_catalog", return_value=catalog)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        ctx.peer = None
+        return services
+
+    def assert_usage_only(self, job):
+        with self.assertRaises(Fault) as err:
+            self.finish(job)
+        self.assertEqual(err.exception.code, "policy")
+        for _ in range(2):
+            self.fail_job(job, code="policy", usage=USAGE)
+        self.assertEqual(self.used()["used"], 120)
+        self.assertFalse(p.halted(self.tx, self.s))
+
+    def test_fault_recovery_keeps_usage_lease(self):
+        services = self.services()
+        asyncio.run(services(self.cfg))
+        self.incoming(T1)
+        job = self.take()
+        asyncio.run(services(Fault("schema")))
+        asyncio.run(services(self.cfg))
+        self.assertEqual(self.jobs()[0]["state"], "running")
+        self.assert_usage_only(job)
+
+    def test_startup_after_invalid_config_expires_old_lease(self):
+        services = self.services()
+        self.incoming(T1)
+        self.take()
+        asyncio.run(services(Fault("schema")))
+        asyncio.run(services(self.cfg))
+        self.assertTrue(p.halted(self.tx, self.s))
+        self.assertEqual(self.jobs()[0]["reason"], "timeout")
+
+    def peer_catalog(self, rev, tools=None):
+        self.ctx.fault, self.ctx.stop = None, asyncio.Event()
+        body = dict(stream=self.s, id=uid(500), type="tool.list",
+                    data=dict(rev=rev, tools=tools or []))
+        uygulama.apply_incoming(self.tx, body, None)
+
+    def test_peer_catalog_change_and_revert_keeps_usage_only(self):
+        self.peer_catalog(HEX)
+        self.incoming(T1)
+        job = self.take()
+        self.peer_catalog("b" * 64)
+        self.peer_catalog(HEX)
+        self.assert_usage_only(job)
+
+    def test_first_peer_catalog_invalidates_running_job(self):
+        self.incoming(T1)
+        job = self.take()
+        self.peer_catalog(HEX)
+        self.assert_usage_only(job)
+
+    def test_identical_peer_catalog_preserves_job(self):
+        self.peer_catalog(HEX)
+        self.incoming(T1)
+        job = self.take()
+        self.peer_catalog(HEX)
+        self.assertEqual(self.finish(job)["state"], "done")
 
     def test_policy_timeout_halts(self):
         self.incoming(T1)
