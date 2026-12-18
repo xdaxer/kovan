@@ -14,6 +14,12 @@ from kovan.sozlesme import Fault
 from tests.destek import DATA, HEX, ID, temp_root
 
 BASE = Path(__file__).resolve().parents[1]
+# Claude sonucunda ek alanlar da bulunur. Koşucu yalnız token sayılarını taşır.
+USAGE = dict(input_tokens=11, output_tokens=7, cache_read_input_tokens=3,
+             cache_creation_input_tokens=0, server_tool_use={"web_search_requests": 0},
+             service_tier="standard")
+MEASURED = dict(input_tokens=11, output_tokens=7, cache_read_input_tokens=3,
+                cache_creation_input_tokens=0)
 
 
 class Hook(unittest.TestCase):
@@ -151,8 +157,10 @@ assert os.path.basename(os.getcwd()) == "empty"
 """ + script)
         self.program.chmod(0o700)
 
-    def respond(self, result, error=False):
+    def respond(self, result, error=False, usage=USAGE):
         doc = dict(type="result", subtype="success", is_error=error, result=result, total_cost_usd=0.01)
+        if usage is not None:
+            doc["usage"] = usage
         self.fake(f"print({json.dumps(doc)!r})")
 
     async def test_actions(self):
@@ -163,7 +171,7 @@ assert os.path.basename(os.getcwd()) == "empty"
             with patch.object(oto.ipc, "call", AsyncMock()) as rpc:
                 await oto._work(self.job)
                 rpc.assert_awaited_once_with("job.finish", dict(
-                    lease="secret", trigger_id=ID, policy_rev=HEX, action=action))
+                    lease="secret", trigger_id=ID, policy_rev=HEX, action=action, usage=MEASURED))
 
     async def test_malformed(self):
         for data in ('{"type":"none"}{}', '{"type":"none","type":"none"}', '[]', 'x',
@@ -172,10 +180,63 @@ assert os.path.basename(os.getcwd()) == "empty"
             self.respond(data)
             with patch.object(oto.ipc, "call", AsyncMock()) as rpc:
                 await oto._work(self.job)
-                rpc.assert_awaited_once_with("job.fail", dict(lease="secret", trigger_id=ID, code="schema"))
+                rpc.assert_awaited_once_with("job.fail", dict(lease="secret", trigger_id=ID,
+                                                              code="schema", usage=MEASURED))
         self.respond('{"type":"none"}', error=True)
         with self.assertRaises(Fault):
             await oto.invoke(self.job)
+
+    async def test_v11_usage_passthrough(self):
+        cases = [
+            # (çıktı, beklenen çağrı, beklenen usage)
+            (dict(result='{"type":"none"}'), "job.finish", MEASURED),
+            (dict(result='{"type":"none"}', usage=None), "job.finish", None),
+            (dict(result='{"type":"none"}', usage={"input_tokens": -1, "output_tokens": 1}),
+             "job.finish", None),
+            (dict(result='{"type":"none"}', usage={"input_tokens": "1", "output_tokens": 1}),
+             "job.finish", None),
+            (dict(result='{"type":"none"}', usage={"output_tokens": 1}), "job.finish", None),
+            (dict(result='{"type":"none"}', error=True), "job.fail", MEASURED),
+            (dict(result='{"type":"file"}'), "job.fail", MEASURED),
+        ]
+        for output, op, usage in cases:
+            with self.subTest(output=output):
+                self.respond(**output)
+                with patch.object(oto.ipc, "call", AsyncMock()) as rpc:
+                    await oto._work(self.job)
+                (name, args), _ = rpc.await_args
+                self.assertEqual(name, op)
+                self.assertIn("usage", args)
+                self.assertEqual(args["usage"], usage)
+
+    async def test_v11_usage_on_nonzero_exit_and_not_started(self):
+        doc = dict(type="result", subtype="error", is_error=True, result="",
+                   usage=dict(input_tokens=4, output_tokens=0))
+        self.fake(f"print({json.dumps(doc)!r})\nsys.exit(1)")
+        with patch.object(oto.ipc, "call", AsyncMock()) as rpc:
+            await oto._work(self.job)
+        rpc.assert_awaited_once_with("job.fail", dict(lease="secret", trigger_id=ID, code="internal",
+                                                      usage=dict(input_tokens=4, output_tokens=0)))
+        # Profil denetimi model başlamadan durursa usage alanı hiç gönderilmez.
+        with patch.object(oto, "_profile", side_effect=Fault("policy")), \
+                patch.object(oto.ipc, "call", AsyncMock()) as rpc:
+            await oto._work(self.job)
+        rpc.assert_awaited_once_with("job.fail", dict(lease="secret", trigger_id=ID, code="policy"))
+
+    async def test_v11_rejected_finish_reports_usage(self):
+        self.respond('{"type":"msg","text":"x"}')
+        calls = []
+
+        async def call(op, args):
+            calls.append((op, args))
+            if op == "job.finish":
+                raise Fault("policy", "kapsam")
+            return {}
+        with patch.object(oto.ipc, "call", call):
+            await oto._work(self.job)
+        self.assertEqual([op for op, _ in calls], ["job.finish", "job.fail"])
+        self.assertEqual(calls[1][1], dict(lease="secret", trigger_id=ID, code="policy",
+                                           usage=MEASURED))
 
     async def test_timeout(self):
         self.fake("time.sleep(30)")
@@ -205,7 +266,7 @@ assert os.path.basename(os.getcwd()) == "empty"
         async def watch(after):
             yield events()
 
-        async def invoke(job):
+        async def invoke(job, meter=None):
             started.set()
             await resume.wait()
             return {"type": "none"}

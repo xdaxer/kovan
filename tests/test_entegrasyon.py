@@ -164,7 +164,8 @@ from pathlib import Path
 data = json.load(sys.stdin)
 Path("../prompt").write_text(json.dumps(data))
 print(json.dumps(dict(type="result", subtype="success", is_error=False,
-                      result=Path("../action").read_text())))
+                      result=Path("../action").read_text(),
+                      usage=dict(input_tokens=7, output_tokens=3))))
 """)
         script.chmod(0o700)
         (ctx.root / "empty").mkdir(exist_ok=True)
@@ -585,7 +586,8 @@ msg = json.load(sys.stdin)["message"]
 action = {"type":"msg", "text":"Merhaba!"}
 if msg["text"] == "özel":
     action = {"type":"sor", "text":"Öneri", "neden":"özel"}
-print(json.dumps(dict(type="result", subtype="success", is_error=False, result=json.dumps(action))))
+print(json.dumps(dict(type="result", subtype="success", is_error=False, result=json.dumps(action),
+                 usage=dict(input_tokens=10, output_tokens=5))))
 """)
         script.chmod(0o700)
         (b.root / "empty").mkdir()

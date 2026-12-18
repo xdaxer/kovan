@@ -13,6 +13,7 @@ import stat
 import struct
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
@@ -55,8 +56,53 @@ def valid_excluded(item) -> bool:
             and all(p not in ("", ".", "..") for p in item.split("/")))
 
 
-def _fields(value, names, field):
-    _check(type(value) is dict and value.keys() == set(names.split()), field)
+def _fields(value, names, field, optional=""):
+    required = set(names.split())
+    _check(type(value) is dict and required <= value.keys() <= required | set(optional.split()),
+           field)
+
+
+_EXPIRY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+SCOPES = ("hepsi", "konular")
+
+
+def expiry_ms(value: str) -> int:
+    """`YYYY-MM-DDTHH:MM:SSZ` UTC değeri. 3.10'da fromisoformat Z kabul etmez."""
+    _check(type(value) is str and _EXPIRY.fullmatch(value), "otomatik.bitis")
+    try:
+        moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise Fault(SCHEMA, "otomatik.bitis") from None
+    return int(moment.timestamp()) * 1000
+
+
+def automation(raw: Obj) -> Obj:
+    """Doğrulanmış otomatik ayarını isteğe bağlı alanların varsayılanlarıyla döndür."""
+    auto = raw["otomatik"]
+    return dict(kapsam=auto.get("kapsam", "hepsi"), konular=list(auto.get("konular", [])),
+                bitis=auto.get("bitis"), konu_token_butcesi=auto.get("konu_token_butcesi", 0))
+
+
+def _scope(auto):
+    _check(auto.get("kapsam", "hepsi") in SCOPES, "otomatik.kapsam")
+    if "konu_token_butcesi" in auto:
+        _range(auto["konu_token_butcesi"], 0, 10**10, "otomatik.konu_token_butcesi")
+    if "bitis" in auto:
+        expiry_ms(auto["bitis"])
+    if auto.get("kapsam", "hepsi") != "konular":
+        _check("konular" not in auto, "otomatik.konular")
+        return
+    # Sınırlı tartışma: otomasyonun daraltılmış biçimi, ikinci bir yol değil.
+    threads = auto.get("konular")
+    _check(type(threads) is list and 1 <= len(threads) <= 100
+           and all(type(t) is str and _UUID4.fullmatch(t) for t in threads)
+           and len(set(threads)) == len(threads), "otomatik.konular")
+    _check("bitis" in auto, "otomatik.bitis")
+    _check(auto["konu_tur_siniri"] > 0, "otomatik.konu_tur_siniri")
+    perms = auto["izinler"]
+    _check(perms["mesaj"] and not any(v for k, v in perms.items() if k != "mesaj"),
+           "otomatik.izinler")
 
 
 def _range(value, low, high, field):
@@ -174,9 +220,8 @@ def _validate(raw, *, check_vault=True):
     _roles(raw)
 
     auto, files, telegram = raw["otomatik"], raw["dosya"], raw["telegram"]
-    _check(type(auto) is dict, "otomatik")
-    _fields({k: v for k, v in auto.items() if k != "kasa_haric"},
-            "acik gunluk_sinir konu_tur_siniri model kasa izinler", "otomatik")
+    _fields(auto, "acik gunluk_sinir konu_tur_siniri model kasa izinler", "otomatik",
+            "kasa_haric kapsam konular bitis konu_token_butcesi")
     _check(type(auto["acik"]) is bool, "otomatik.acik")
     _check(peer is not None or not auto["acik"], "otomatik.acik", POLICY)
     _range(auto["gunluk_sinir"], 1, 100000, "otomatik.gunluk_sinir")
@@ -187,6 +232,7 @@ def _validate(raw, *, check_vault=True):
     _fields(perms, "mesaj arac_cagir arac_sun dosya kod", "otomatik.izinler")
     for key, value in perms.items():
         _check(type(value) is bool, "otomatik.izinler." + key)
+    _scope(auto)
     vault = auto["kasa"]
     if vault is not None:
         _check(type(vault) is str and vault.startswith("/") and not vault.startswith("//")
@@ -204,8 +250,13 @@ def _validate(raw, *, check_vault=True):
     for item in excluded:
         _check(valid_excluded(item), "otomatik.kasa_haric")
 
-    _fields(files, "azami_mib parca_kib bosluk_mib", "dosya")
+    _fields(files, "azami_mib parca_kib bosluk_mib", "dosya", "saklama_gun gonderilen_sil")
     _range(files["azami_mib"], 1, 4096, "dosya.azami_mib")
+    if "saklama_gun" in files:
+        # 0 kapalı. Otomatik saklama temizliği yalnız açık sahip ayarıyla çalışır.
+        _range(files["saklama_gun"], 0, 3650, "dosya.saklama_gun")
+    if "gonderilen_sil" in files:
+        _check(type(files["gonderilen_sil"]) is bool, "dosya.gonderilen_sil")
     _range(files["bosluk_mib"], 64, 65536, "dosya.bosluk_mib")
     _check(type(files["parca_kib"]) is int and files["parca_kib"] in (64, 128, 256, 512, 1024),
            "dosya.parca_kib")
@@ -420,9 +471,12 @@ def authorize(peer: Peer, op: str, cfg: Config) -> None:
         if active & {"ajan", "sahip"} and op in (
             "read", "mark", "draft.msg", "draft.call", "draft.file", "preview",
             "cancel", "files", "config", "validate", "public",
+            # v1.1 salt okunur görünümler. Okundu işareti ve yetki vermezler.
+            "threads", "agenda", "trace", "permissions", "decisions", "purge.preview",
         ):
             return
-        if "sahip" in active and op in ("approve", "fetch", "purge", "auto.resume", "telegram.reply"):
+        if "sahip" in active and op in ("approve", "fetch", "purge", "auto.resume", "telegram.reply",
+                                        "export", "decision.set", "auto.unhalt"):
             if raw["onay_kipi"] == "ayni-hesap" or SYSTEM.gid("kovan-sahip") in groups:
                 return
     except (KeyError, OSError, ValueError, OverflowError):
