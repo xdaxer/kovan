@@ -152,6 +152,23 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
         self.write(self.raw)
         self.load()
 
+    def test_excluded(self):
+        self.raw["otomatik"]["kasa"] = str(self.root/"run")
+        for good in ([], ["notes/kisisel", "a.md", "📋 Templates/x"]):
+            self.raw["otomatik"]["kasa_haric"] = good
+            self.write(self.raw)
+            self.load()
+        for bad in ("notes", ["/abs"], ["../x"], ["a/../b"], ["a//b"], ["a/"], [""], ["a\\b"], [1], ["."]):
+            self.raw["otomatik"]["kasa_haric"] = bad
+            self.write(self.raw)
+            with self.assertRaises(Fault):
+                self.load()
+        self.raw["otomatik"]["kasa"] = None
+        self.raw["otomatik"]["kasa_haric"] = ["x"]
+        self.write(self.raw)
+        with self.assertRaises(Fault):
+            self.load()
+
     def test_secret(self):
         path = self.path.with_name("telegram.json")
         path.write_bytes(b"invalid")

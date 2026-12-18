@@ -13,6 +13,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ipc
+from .ayar import valid_excluded
 from .protokol import canonical, decode, validate_data
 from .sozlesme import Fault, Obj
 
@@ -39,7 +40,20 @@ def _path(value, root):
             and path.resolve(strict=True) == path)
 
 
-def check_tool(request: Obj, root: Path | None) -> bool:
+def _excluded(path: Path, root: Path, excluded, search: bool) -> bool:
+    """Hariç tutulan yolun kendisi ya da içi; aramada ayrıca onu içine alan üst klasör."""
+    for item in excluded:
+        if not valid_excluded(item):
+            return True
+        target = root / item
+        if path == target or path.is_relative_to(target):
+            return True
+        if search and target.is_relative_to(path):
+            return True
+    return False
+
+
+def check_tool(request: Obj, root: Path | None, excluded=()) -> bool:
     try:
         if (not isinstance(request, dict) or request.keys() - _META
                 or request.get("hook_event_name", "PreToolUse") != "PreToolUse"):
@@ -53,7 +67,8 @@ def check_tool(request: Obj, root: Path | None) -> bool:
             return False
         if name == "Read":
             return (args.keys() == {"file_path"} and _path(args["file_path"], root)
-                    and Path(args["file_path"]).is_file())
+                    and Path(args["file_path"]).is_file()
+                    and not _excluded(Path(args["file_path"]), root, excluded, False))
         if name not in ("Grep", "Glob") or args.keys() != {"path", "pattern"}:
             return False
         pattern = args["pattern"]
@@ -61,6 +76,8 @@ def check_tool(request: Obj, root: Path | None) -> bool:
                 and _path(args["path"], root)):
             return False
         base = Path(args["path"])
+        if _excluded(base, root, excluded, True):
+            return False
         if name == "Grep":
             return not pattern.startswith("-") and (base.is_dir() or base.is_file())
         # Yalnız basit göreli jokerler. Süslü ayraç ve ters eğik çizgi yok.
@@ -83,7 +100,10 @@ def _hook():
     try:
         request = decode(sys.stdin.buffer.read(MAX_OUTPUT + 1), MAX_OUTPUT, False)
         root = os.environ.get("KOVAN_KASA")
-        allowed = check_tool(request, Path(root) if root else None)
+        excluded = json.loads(os.environ.get("KOVAN_KASA_HARIC", "[]"))
+        if not isinstance(excluded, list):
+            raise ValueError("kasa_haric")
+        allowed = check_tool(request, Path(root) if root else None, excluded)
     except (Fault, OSError, ValueError):
         pass
     print(json.dumps({"hookSpecificOutput": {
@@ -205,6 +225,7 @@ async def invoke(job: Obj) -> Obj:
            if k in os.environ}
     if kasa:
         env["KOVAN_KASA"] = kasa
+        env["KOVAN_KASA_HARIC"] = json.dumps(job.get("kasa_haric", []), ensure_ascii=False)
     instruction = job.get("kind") == "talimat"
     if instruction:
         payload = canonical(dict(kind="talimat", instruction=job["instruction"],

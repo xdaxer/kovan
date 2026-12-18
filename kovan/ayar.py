@@ -45,6 +45,16 @@ def _check(ok, field, code=SCHEMA):
         raise Fault(code, field)
 
 
+MAX_EXCLUDED = 4096
+
+
+def valid_excluded(item) -> bool:
+    """Kasaya göre göreli, normalleştirilmiş bir yol: mutlak değil, '..' ve '.' parçası yok."""
+    return (type(item) is str and 0 < len(item) <= 1024 and item.isprintable()
+            and "\\" not in item and not item.startswith("/") and not item.endswith("/")
+            and all(p not in ("", ".", "..") for p in item.split("/")))
+
+
 def _fields(value, names, field):
     _check(type(value) is dict and value.keys() == set(names.split()), field)
 
@@ -164,7 +174,9 @@ def _validate(raw, *, check_vault=True):
     _roles(raw)
 
     auto, files, telegram = raw["otomatik"], raw["dosya"], raw["telegram"]
-    _fields(auto, "acik gunluk_sinir konu_tur_siniri model kasa izinler", "otomatik")
+    _check(type(auto) is dict, "otomatik")
+    _fields({k: v for k, v in auto.items() if k != "kasa_haric"},
+            "acik gunluk_sinir konu_tur_siniri model kasa izinler", "otomatik")
     _check(type(auto["acik"]) is bool, "otomatik.acik")
     _check(peer is not None or not auto["acik"], "otomatik.acik", POLICY)
     _range(auto["gunluk_sinir"], 1, 100000, "otomatik.gunluk_sinir")
@@ -185,6 +197,12 @@ def _validate(raw, *, check_vault=True):
                 check_path(Path(vault), trusted=False)
             except (OSError, ValueError, Fault):
                 raise Fault(POLICY, "otomatik.kasa") from None
+
+    excluded = auto.get("kasa_haric", [])
+    _check(type(excluded) is list and len(excluded) <= MAX_EXCLUDED
+           and (vault is not None or not excluded), "otomatik.kasa_haric")
+    for item in excluded:
+        _check(valid_excluded(item), "otomatik.kasa_haric")
 
     _fields(files, "azami_mib parca_kib bosluk_mib", "dosya")
     _range(files["azami_mib"], 1, 4096, "dosya.azami_mib")
