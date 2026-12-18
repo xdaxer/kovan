@@ -53,7 +53,7 @@ Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna ger
 
 ## Kurulum
 
-**İki uç aynı sürüme güncellenmeli.** Önceki sürüm `relay.msg` içindeki talimatı doğrudan mesaj olarak gönderebilir. Mevcut kurulumlarda iki uçta da [veritabanı geçişini uygulayın](docs/telegram.md) ve koşucunun sistem istemini güncelleyin.
+**İki uç aynı sürüme güncellenmeli.** Önceki sürüm `relay.msg` içindeki talimatı doğrudan mesaj olarak gönderebilir. Mevcut kurulumlarda iki uçta da [veritabanı geçişlerini uygulayın](docs/telegram.md) (v1.1 için `migrate_yerel`) ve koşucunun sistem istemini güncelleyin.
 
 Kurulum iki tarafta ayrı yapılır ve sonunda anahtarlar eşleştirilir:
 
@@ -78,7 +78,15 @@ kovan taslak arac saat --parametre '{"format":"+%H:%M"}'
 kovan taslak dosya /yol/rapor.pdf             # dosya taslağı
 kovan dosya liste ; kovan dosya al 7 /hedef/rapor.pdf
 kovan oto durum                               # otomatik modun durumu ve sayaçları
+kovan dinle --imlec 120 --tur message         # olay akışı, kaldığı yerden
+kovan gundem --kisa                           # bizden ve karşıdan beklenenler
+kovan konu liste ; kovan teslim --kod 2471a6  # konular ve tek öğenin teslim izi
+kovan izinler                                 # otomasyon kapalıyken gönderebilen yollar
+kovan karar liste --durum open                # KARAR: maddeleri (yerel durum)
+kovan dosya temizle --gonderilen --onizle     # kazanılacak disk alanı
 ```
+
+**Sınırlı tartışma (v1.1):** `otomatik.kapsam: "konular"` ile otomatik yanıt yalnız listelenen konularda, yalnız mesaj izniyle, tur sınırı ve zorunlu bitiş zamanıyla çalışır. `otomatik.konu_token_butcesi` her konu için Claude kullanımını kalıcı olarak sayar; %80'de bir uyarı verir, %100'de yeni otomatik iş başlatmaz. Ölçüm alınamazsa otomasyon durur ve sahip `kovan oto olcum-sifirla` diyene kadar başlamaz. Konu kapandığında Telegram'a içeriksiz `Kovan · konu kapandı · KOD · neden · açık N` bildirimi gider. Ayrıntılar: [TASARIM.md Ek D](TASARIM.md#ek-d-v11-sınırlı-tartışma-görünümler-ve-disk).
 
 Bütün komutlar `--json` ile makine tarafından okunabilir çıktı verir. Claude Code için hazır bir skill dosyası `deploy/skills/kovan/SKILL.md` altındadır.
 

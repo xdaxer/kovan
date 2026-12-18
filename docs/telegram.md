@@ -18,7 +18,13 @@ Bildirime verdiğin yanıt, kendi ajanına bir yazma talimatıdır. Örneğin �
    /opt/kovan/venv/bin/python -I -c 'from pathlib import Path; from kovan.depo import migrate_talimat; migrate_talimat(Path("/"))'
    ```
 
-Her geçiş önce aynı dizinde yedek oluşturur. İlk adım `kovan.db.pre-t2`, ikinci adım `kovan.db.pre-t4` adını kullanır. Var olan yedeğin üzerine yazılmaz. Yedekler açık metin içerir. Yeterli boş alan ayır ve yedekleri ana DB gibi koru. Hata olursa hizmetleri kapalı tut. İki uçta da ayar doğrulaması ve geçiş başarılı olunca önce A'yı, ardından B'yi başlat. Botun yanıt alımını en son aç.
+3. **v1.1'e geçerken** (yeni veritabanlarında gerekmez) önceki adımlardan sonra her iki uçta **kovand hizmet hesabıyla** şu çevrimdışı geçişi bir kez çalıştır. Bildirim kuyruğu yeni türlerle yeniden kurulur, `thread_tokens`, `auto_halts` ve `decisions` tabloları eklenir. Tel protokolü, kuyruklar ve öğe numaraları değişmez.
+
+   ```sh
+   /opt/kovan/venv/bin/python -I -c 'from pathlib import Path; from kovan.depo import migrate_yerel; migrate_yerel(Path("/"))'
+   ```
+
+Her geçiş önce aynı dizinde yedek oluşturur. İlk adım `kovan.db.pre-t2`, ikinci adım `kovan.db.pre-t4`, üçüncü adım `kovan.db.pre-v11` adını kullanır. Var olan yedeğin üzerine yazılmaz. Yedekler açık metin içerir. Yeterli boş alan ayır ve yedekleri ana DB gibi koru. Hata olursa hizmetleri kapalı tut. İki uçta da ayar doğrulaması ve geçiş başarılı olunca önce A'yı, ardından B'yi başlat. Botun yanıt alımını en son aç.
 
 ## Gizlilik ve ortak bot
 
@@ -48,7 +54,7 @@ Elle yanıt verirken `--n 12` yerine `--kod 2471a6` kullanabilirsin. İkisi birl
 - B’de `telegram.es_aktarim` **varsayılan olarak kapalıdır**. B yalnız `approval` olayı ve sahibin `kovan oku` ile görebildiği bir gelen öğe kaydeder. Bu öğe onaylanabilir bir taslak değildir. Yanıt vermek istersen yerel mesaj akışını kullan. Ayarı daha sonra açmak eski öğeleri çalıştırmaz.
 - B’de `telegram.es_aktarim` açıksa B gelen talimata güvenir, kendi işini açar ve ajanın yazdığı yanıtı kendi anahtarıyla imzalar. B'nin `telegram.acik` ayarı kapalı kalabilir.
 
-İşi alan uçta `kovan-oto` çalışmıyorsa talimat bekler. `kovan oto durum` çıktısındaki `pending_talimat` sayısını kontrol et. `otomatik.acik` kapalı veya günlük sınır dolu olsa da koşucu talimatı işleyebilir. İş açılırken konu tur sayacı sıfırlanır. Talimat ve yanıt günlük otomatik bütçeyi tüketmez. Model kullanımı yine maliyet doğurabilir.
+İşi alan uçta `kovan-oto` çalışmıyorsa talimat bekler. `kovan oto durum` çıktısındaki `pending_talimat` sayısını kontrol et. `otomatik.acik` kapalı veya günlük sınır dolu olsa da koşucu talimatı işleyebilir. Talimat konu tur sayacını sıfırlamaz, sınırlı tartışmanın bitiş zamanını uzatmaz ve konu token bütçesine yazılmaz. Sayacı yalnız sahibin onayladığı mesaj veya `kovan oto devam KONU` sıfırlar. Talimat ve yanıt günlük otomatik bütçeyi tüketmez. Model kullanımı yine maliyet doğurabilir.
 
 Koşucu mevcut Claude profili ve kasa ayarını kullanır. Sahibin talimatı güvenilirdir. Bildirime konu olan mesaj ile aynı konudaki diğer son en çok 10 mesaj güvenilmeyen bağlam olarak ayrı bir JSON alanında modele gider. Model sağlayıcısı bu verileri görebilir. Ajan araç çağrısı veya dosya gönderimi öneremez.
 

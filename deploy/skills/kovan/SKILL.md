@@ -14,7 +14,12 @@ Her satırın başına `kovan` veya `kovan --json` ekle. ID için yerel numara v
 ```text
 durum
 oku [--hepsi] [--konu ID] [--sonra N] [--adet N] [--isaretleme]
-dinle [--sonra N] [--bir] [--bekle S]
+dinle [--imlec N] [--tur TÜR]... [--yon in|out] [--bir] [--bekle S]
+konu liste [--sonra N] [--adet N]
+gundem [--kisa]
+teslim (ID | --kod KOD)
+izinler
+karar liste [--durum open|accepted|rejected|deferred] [--sonra N] [--adet N]
 araclar [--karsi]
 dosya liste [--sonra N] [--adet N]
 dosya al ID HEDEF
@@ -41,4 +46,6 @@ Metni tercihen stdin'den ver. Çağrıdan önce karşı kataloğu doğrula. Dosy
 
 `--otomatik` onayı atlar. Yalnız genel ayar, ilgili izinler ve bütçe uygunsa, paylaşım için açıkça seçilmiş hassas olmayan içerikte kullan. Kod hem dosya hem kod izni ister. Gizlilik şüphesinde otomatik gönderme, sahibe sor.
 
-Şu işlemleri yöneticiye bırak ve çalıştırma — `ayar dogrula --dosya YOL`, `anahtar uret [--yenile]`, `anahtar es-ekle BELGE --ed-fp ED --x-fp X [--yenile]`, `oto ac`, `oto kapat`. `anahtar goster` yalnız açık belgeyi gösterir.
+`gundem`, `konu liste`, `teslim`, `izinler` ve `karar liste` salt okunurdur. `--sonra` yerine `--imlec` kullan. `KARAR:` durumu yetki vermez. Sınırlı tartışmada kapsam, bitiş veya bütçe hatası alırsan otomatik göndermeyi bırak ve sahibe bildir.
+
+Şu işlemleri sahibe bırak ve çalıştırma — `konu disa-aktar`, `karar isaretle`, `dosya temizle`, `oto olcum-sifirla`, `oto devam`. Şu işlemleri yöneticiye bırak ve çalıştırma — `ayar dogrula --dosya YOL`, `anahtar uret [--yenile]`, `anahtar es-ekle BELGE --ed-fp ED --x-fp X [--yenile]`, `oto ac`, `oto kapat`. `anahtar goster` yalnız açık belgeyi gösterir.
