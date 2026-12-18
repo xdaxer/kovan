@@ -375,7 +375,10 @@ Durum ve tür sütunlarına bu belgedeki kapalı kümeler için CHECK konur. Sil
 | `auto_days` | day:T, used:I, warned:I | PK(day) |
 | `auto_debits` | action_id:T, day:T, kind:T, created:I | PK(action_id), FK auto_days(day) |
 | `events` | n:I, s:T, kind:T, item_id:T?, created:I | PK(n) |
-| `notices` | key:T, kind:T, item_n:I?, day:T?, state:T, tries:I, retry_at:I | PK(key), FK items(n) |
+| `notices` | key:T, kind:T, item_n:I?, day:T?, state:T, tries:I, retry_at:I, reason:T?, open_count:I? | PK(key), FK items(n) |
+| `thread_tokens` | s:T, thread:T, used:I, owner_used:I, jobs:I, warned:I, updated:I | PK(s,thread), FK threads(s,id) |
+| `auto_halts` | s:T, job_id:T, reason:T, created:I, cleared:I?, cleared_by:I? | PK(s,job_id) |
+| `decisions` | s:T, id:T, state:T, uid:I, updated:I | PK(s,id), FK messages(s,id) |
 | `audit` | n:I, s:T, item_id:T?, uid:I?, action:T, digest:T?, time:I, code:T | PK(n) |
 | `meta` | key:T, value:T | PK(key) |
 
@@ -641,7 +644,13 @@ Aşağıdaki satırlarda `kovan` öneki ortaktır. Köşeli parantez isteğe ba�
 | `anahtar uret [--yenile]` | Duran hizmette yerel anahtar üretimi, yalnız yönetici, çıktı yalnız açık belge |
 | `anahtar goster` | Yerel açık belge. Hizmet kapalıyken yalnız yönetici doğrudan okuyabilir |
 | `anahtar es-ekle BELGE --ed-fp ED --x-fp X [--yenile]` | İki bağımsız beklenen izi karşılaştırır ve eş alanlarını atomik yazar |
-| `dinle [--sonra N] [--bir] [--bekle S]` | Olay akışı, cursor ile geçmişten devam, bir ile ilk olayda çıkış |
+| `dinle [--imlec N] [--tur TÜR]... [--yon in\|out] [--bir] [--bekle S]` | Olay akışı, imleçle geçmişten devam, tür ve yön süzgeci, bir ile ilk olayda çıkış. `--sonra` eski addır, uyarıyla kabul edilir |
+| `konu liste [--sonra N] [--adet N]` · `gundem [--kisa]` · `konu disa-aktar KONU HEDEF` | Salt okunur konu görünümü ve gündem. Dışa aktarma yalnız sahip, Ek D.2 |
+| `teslim (ID \| --kod KOD)` | Tek öğenin yerel onay, kuyruk, makbuz ve dosya izi. Kod çakışmasında 5 |
+| `izinler` | Otomasyon kapalıyken de gönderebilen yolların listesi |
+| `karar liste [--durum D] [--sonra N] [--adet N]` · `karar isaretle ID DURUM` | `KARAR:` mesajlarının yerel durumu, yetki taşımaz |
+| `dosya temizle (ID \| --once GUN \| --gonderilen) [--onizle]` | Sahip temizliği, önizlemede kazanılacak bayt |
+| `oto olcum-sifirla` | Ölçümsüz kalan otomatik işten doğan durmayı sahip kaldırır |
 | `oto durum` | Genel anahtar, izinler, UTC gün, used, limit, bekleyen iş, çalışan iş ve durma nedeni |
 | `oto ac` veya `oto kapat` | Root yerel dosyada yalnız otomatik.acik alanını değiştirir ve etkin rev'i doğrular |
 | `--help` veya `--version` | Kullanım veya paket ve protokol sürümü. Soket gerektirmez |
@@ -659,7 +668,7 @@ Aşağıdaki satırlarda `kovan` öneki ortaktır. Köşeli parantez isteğe ba�
 - CLI dizin fd'si altında 0600 geçici dosya açar, akış sonunda SHA-256 ve boyutu doğrular, fsync yapar.
 - Çakışmasız hard link ile hedefi yayımlar, geçici adı kaldırır, dizini eşitler. Var olan dosyaya yazmaz.
 - `dinle` cursor verilmezse mevcut en büyük events.n sonrasını bekler. `--bekle` 1–86400 saniye, yoksa süresizdir.
-- Olay alanları `{cursor,kind,item_id,created}` olur. Türler message, call, result, file, approval, delivery, policy, limit, job ve fault olur.
+- Olay alanları `{cursor,kind,item_id,created}` ve varsa `n,dir` olur. CLI ayrıca `kod` ekler. Sahibe özel `relay.msg` öğeleri sahip olmayana gösterilmez. Türler message, call, result, file, approval, delivery, policy, limit, job ve fault olur.
 - `anahtar uret` ilk yaratmada üzerine yazamaz. Yenilemede iki anahtar birlikte tek atomik dosya olarak değiştirilir.
 - `es-ekle` mevcut eşin değişiminde yenileme ve durdurulmuş hizmet ister. Tamamlanmış eşlemede aynı belgenin tekrarı etkisiz başarıdır.
 - Yönetici CLI'si root sahipli kurulumdan çağrılır. Aktif ayar yazımında dosya kilidi ve önceki rev karşılaştırması zorunludur.
@@ -698,6 +707,7 @@ Unix SOCK_STREAM üzerinde 4 bayt big-endian uzunluk ve o kadar kanonik JSON kul
 Çerçeve en çok 2 MiB, bağlantı başına tek etkin istek, ilk çerçeve bekleme 5 saniye, akışta boşluk 30 saniyedir.
 Olay aboneliği boşluk sınırından muaftır. Yavaş istemci düşürülür ve cursor ile yeniden bağlanır.
 CLI işlemleri `status,read,mark,draft.msg,draft.call,draft.file,preview,approve,cancel,tools,files,fetch,config,validate,public,watch,auto.status` olur.
+v1.1 yerel işlemleri `threads,agenda,export,trace,permissions,decisions,decision.set,auto.unhalt,purge.preview` ekler. `watch` isteğe bağlı `tur,yon` alır. Tel protokolü değişmez.
 args alanları CLI seçeneklerinin ASCII adlarıdır. Konumsal alanlar `id,name,parametre` olarak taşınır.
 Dosya yolları istemcide kalır. draft.file args içinde `name,size,kod,konu,otomatik` yer alır.
 Dosya yükleme ve alma aynı bağlantıda başlangıç yanıtı, `{rid,offset,bytes}` blokları ve `{rid,size,sha256}` sonuyla akar.
@@ -747,7 +757,7 @@ Sıkı kipte otomatik izinler açıkça verilmiş ayrı yetkilerdir. Her gönder
 
 İlk kez kabul edilen gelen msg, otomatik mod ve en az bir giden izin açıkken pending otomatik iş yaratır.
 Ek C’deki açık sahip isteği ise otomatik.acik, alt izinler, günlük bütçe ve konu sınırından bağımsız bir talimat işi açar.
-İş açıldığında konunun otomatik tur sayacı sıfırlanır. Koşucu kapalıysa iş pending kalır.
+Talimat işi konunun otomatik tur sayacını sıfırlamaz ve sınırlı tartışmanın süresini uzatmaz. Koşucu kapalıysa iş pending kalır.
 `kovan oto durum` içindeki `pending_talimat` bekleyen talimat sayısıdır. `pending` tüm bekleyen işleri sayar.
 Sonuç, araç çağrısı, dosya, katalog, ACK veya kendi mesajı yeni model çalıştırması başlatmaz.
 Koşucu yerel flock alır, olay soketine abone olur ve önce DB kuyruğunu tarar. Her uyanışta aynı taramayı tekrarlar.
@@ -767,7 +777,7 @@ Talimat işi yalnız msg, sor veya none kabul eder. Daemon msg için sahibin yet
 Daemon, çevre boşlukları çıkarıldığında talimatı aynen tekrarlayan msg eylemini reddeder.
 Başlık, konu ve yanıt atası tetikleyiciden gelir. sor normal onayı bekler. none gönderim yapmaz.
 Her iki iş türü aynı kilit, süre ve politika revizyonu denetimlerine tabidir.
-`job.fail({trigger_id,lease,code})` yalnız sabit hata kodu alır. İş durumları pending, running, done, skipped, failed olur.
+`job.fail({trigger_id,lease,code})` yalnız sabit hata kodu alır. v1.1'de `job.finish` ve `job.fail` isteğe bağlı `usage` taşır, Ek D.1. İş durumları pending, running, done, skipped, failed olur.
 Tamamlanan işin tekrar bildirimi ikinci gönderim üretmez. 600 saniyede süreç grubu durdurulur, 630 saniyede lease geçersizleşir.
 Kopmuş koşucunun işi süre sonunda failed olur. Daemon yeniden başlayınca running işler geçersizleştirilir.
 Bu güvenli tercih aynı istemin çökme sonrasında yeniden üretilmesini önler. Sahip gerekirse elle yanıt verir.
@@ -1507,10 +1517,10 @@ Son kapı iki Python sürümünde `python -m unittest discover -s tests -t . -v`
 ## Ek A. İlk kullanıcı geri bildirimleri
 
 1. B tarafında `otomatik.kasa: null` varsayılan; ileride yalnız paylaşım için ayrılmış bir dizin açılabilir. Şema bunu zaten destekler; `docs/kurulum-b.md` örneği `null` kullanır.
-2. Konu tur sınırı: `otomatik.konu_tur_siniri` (tamsayı, 0 = kapalı, 1–1000). Aynı konuda art arda bu kadar otomatik giden mesajdan sonra o konuda otomatik üretim durur; sahibin `kovan oto devam <konu>` komutu sayacı sıfırlar. Elle (onaylı) bir mesaj da sayacı sıfırlar. Örnek değer 10 olur. Yalnız günlük sınır için 0 seçilir. Sınıra gelince `limit` olayı ve `Kovan · konu sınırı` bildirimi.
+2. Konu tur sınırı: `otomatik.konu_tur_siniri` (tamsayı, 0 = kapalı, 1–1000). Aynı konuda art arda bu kadar otomatik giden mesajdan sonra o konuda otomatik üretim durur; sahibin `kovan oto devam <konu>` komutu sayacı sıfırlar. Elle (onaylı) bir mesaj da sayacı sıfırlar. Telegram talimatı sıfırlamaz. Örnek değer 10 olur. Yalnız günlük sınır için 0 seçilir. Sınıra gelince `limit` olayı ve `Kovan · konu sınırı` bildirimi.
 3. B tarafı `onay_kipi: "sahip-hesabi"` kullanır; ajan kendi taslağını onaylayamaz, otomatik izinler bundan bağımsızdır. Şema zaten destekler.
 4. Değişiklik yok (gizlilik şüphesinde `sor`).
-5. Disk: `kovan durum` gelen/giden karantina boyutlarını gösterir; `kovan dosya temizle ID|--once GUN` yalnız sahip rolüyle, tamamlanmış ya da başarısız aktarımların yerel kopyasını siler, DB kaydı `purged` olarak kalır. Otomatik silme yok.
+5. Disk: `kovan durum` gelen/giden karantina boyutlarını gösterir; `kovan dosya temizle ID|--once GUN` yalnız sahip rolüyle, tamamlanmış aktarımların, başarısız giden aktarımların ve tüm baytları alınmış ancak doğrulanamamış gelen aktarımların yerel kopyasını siler, DB kaydı `purged` olarak kalır. v1.1'de otomatik silme yalnız sahibin açık `dosya.saklama_gun` veya `dosya.gonderilen_sil` ayarıyla yapılır, Ek D.4.
 
 ## Ek B. Ortak bot ile karşı tarafa bildirim
 
@@ -1563,3 +1573,45 @@ ve A’daki sahip hesabına güvenir. A’nın imzası Telegram gönderenini kan
 Bu yüzden `es_aktarim` varsayılan kapalıdır.
 İki uç birlikte güncellenir. Eski uç aynı aktarım metnini doğrudan gönderebilir.
 Bölüm 6.2 uyarınca çevrimdışı yedekle items tür kısıtı ve auto_jobs şeması birlikte güncellenir.
+
+## Ek D. v1.1: sınırlı tartışma, görünümler ve disk
+
+v1.1 yalnız yerel davranışı değiştirir. Tel protokolü, kayıt türleri, imza ve zarf v1 olarak kalır. Mevcut veritabanı çevrimdışı `kovan.depo.migrate_yerel` ile yükseltilir, yedek `kovan.db.pre-v11` olur. Yükseltilmemiş DB `schema` hatasıyla açılmaz.
+
+### D.1 Sınırlı tartışma ve konu token bütçesi
+
+- `otomatik.kapsam` `hepsi` (varsayılan) veya `konular` olur. `konular` 1–100 benzersiz konu UUID'si içerir ve yalnız bu kapsamda verilebilir.
+- `konular` kapsamı `otomatik.acik`, yalnız `izinler.mesaj`, `konu_tur_siniri > 0` ve `bitis` ister. Diğer izinler açıksa ayar geçersizdir ve güvenli duruma geçilir.
+- `bitis` `YYYY-MM-DDTHH:MM:SSZ` mutlak UTC zamanıdır, ayar dosyasında durur. Telegram talimatı, tur sıfırlama veya yeniden başlatma süreyi uzatamaz.
+- `konu_token_butcesi` 0 (kapalı) veya 1–10^10 olur ve her konu için ayrı uygulanır.
+- Ortak kapı sırası ölçüm durması, süre, kapsam ve konu bütçesidir. Kapı `_enabled`, iş yaratma, `job.take`, öneri, otomatik onay ve günlük bütçe borcunda aynı işlemle yeniden sınanır. İzin veya kapsam iş alındıktan sonra değişirse eylem reddedilir.
+- Ajanın doğrudan `--otomatik` taslağı da aynı kapıdan geçer. Sahip onayı ve Telegram talimatı kapıdan geçmez. Günlük sınır ve tur sınırı ayrıca sürer.
+- Koşucu `claude -p --output-format json` çıktısındaki `usage` alanından `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` toplamını alır. Eylem reddedilse veya süreç sıfır dışı çıkış verse de ölçüm `job.finish` veya `job.fail` ile bildirilir.
+- Koşucu UID’si ölçümün kaynağı olarak güvenilen hesaptır. Daemon sağlayıcı faturasını bağımsız doğrulamaz. Bu hesabı ayrı tut ve yalnız denetlenen koşucuya ver. Tek işin toplamı 1–10.000.000 token aralığında olmalıdır. Üst sınır yerel bir tutarlılık denetimidir. Koşucu geçersiz ölçümü null olarak iletir.
+- Ayar veya katalog değiştiğinde bekleyen işler iptal edilir. Çalışan işin eski eylemi reddedilir. İş kendi kira süresi boyunca yalnız harcama bildirimi için tutulur ve başka iş alınamaz. Otomatik işte ölçümsüz hata, kira süresinin dolması veya yeniden başlatma ölçüm durması oluşturur. İlk geçerli ayarla kapanış bildirimi değerlendirilir.
+- Kalıcı `thread_tokens` satırı (akış, konu) başına otomatik kullanımı `used`, talimat kullanımını `owner_used` olarak tutar. Bütçe yalnız `used` üzerinden hesaplanır. Sayaç yeniden başlatmada korunur.
+- `used` bütçenin %80'ine ulaştığında bir kez `limit` olayı ve etkinse `Kovan · konu bütçesi %80 · KOD` bildirimi yazılır. %100'de konudaki bekleyen otomatik işler `konu_token` nedeniyle atlanır, yeni otomatik iş başlamaz.
+- Ölçümsüz biten, ölçümü null bildiren veya lease süresi dolan otomatik iş `auto_halts` satırı açar. Bu durumda otomasyon bütün akışta durur ve `kovan oto durum` `olcum_durmasi` gösterir. Yalnız sahip `kovan oto olcum-sifirla` ile durmayı kaldırır. İşlem denetime yazılır.
+- Kapanışta içeriksiz `thread_done` bildirimi `Kovan · konu kapandı · KOD · neden · açık N` olur. Nedenler tur sınırı, token bütçesi, süre doldu ve ölçüm yok olur. Açık madde sayısı onay bekleyen taslaklar ile durumu açık `KARAR:` mesajlarıdır. Aynı neden ve işaret için yalnız bir bildirim yazılır.
+
+### D.2 Olay akışı ve konu görünümleri
+
+- `dinle --imlec N` kalıcı imleçten devam eder. `kovan durum` güncel `imlec` değerini verir. `--tur` birden çok kez, `--yon` bir kez verilebilir. Süzülen olaylar da imleci ilerletir.
+- `konu liste` ve `gundem` salt okunurdur, okundu işareti koymaz. `gundem` bizden ve karşıdan beklenen maddeleri, `--kisa` yalnız sayıları verir.
+- `konu disa-aktar KONU HEDEF` yalnız sahip rolüyle çalışır. Her imza dışa aktarım anında yeniden doğrulanır ve sonuç (`dogrulandi`, `gecersiz`, `uyusmazlik`, `imza_yok`) yazılır.
+  Mesaj metni uzunluğu içeriğe göre seçilen çit içinde `text` olarak durur. Başlık ve meta veriler kaçırılır. Dosya 0600 ve yeni olarak yayımlanır, var olan dosyaya yazılmaz.
+  Belgenin başında ve sonunda dışa aktarımın imza kanıtı olmadığı yazar.
+
+### D.3 Teslim izi, izinler ve kararlar
+
+- `teslim` yerel onay kaynağını (sahip, otomatik, talimat), kuyruk durumunu, son denemeyi, makbuzu ve dosyada son adımı gösterir. Araç sonucunda stdout gösterilmez.
+- `izinler` sahip onayı, Telegram talimatı, eş aktarımı, gelen çağrı reddi ve sistem kayıtlarını otomasyondan bağımsız yollar olarak; otomatik yanıt, `--otomatik` taslak ve otomatik araç sunumunu bağımlı yollar olarak listeler. `otomasyon_kapaliyken_gonderebilen` ilk grubun açık olanlarını verir.
+- İlk satırı `KARAR:` ile başlayan mesaj karar maddesidir. Durum yerel `decisions` tablosunda open, accepted, rejected veya deferred olur ve yalnız sahip değiştirir. Durum karşı tarafa gitmez ve hiçbir yetki vermez.
+
+### D.4 Disk farkındalıklı temizlik
+
+- `dosya temizle ... --onizle` silinecek kopyaları, kazanılacak baytı ve dokunulmayan süren aktarım sayısını gösterir, hiçbir şey silmez. Gerçek temizlik silinen bayt sayısını döndürür.
+- Yarım kalmış başarısız gelen aktarımların `.part` dosyaları kimlikle veya tarihle silinemez. Dosya olmayan kimlikler ve bulunmayan kayıtlar önizlemede aynı `unknown_ref` yanıtını verir.
+- `--gonderilen` yalnız `complete` giden dosyaların gönderen kopyasını siler. Süren veya kısmi aktarımlara dokunulmaz.
+- `dosya.gonderilen_sil: true` gönderen kopyayı yalnız alıcının imzalı `file.done` makbuzu `complete=true` ve yerel dosya tamamlanmış olduğunda siler.
+- `dosya.saklama_gun` 0 (kapalı, varsayılan) veya 1–3650 olur. Açıkken kovand saatte bir yalnız bu süreyi aşmış tamamlanmış aktarımların yerel kopyasını siler. Kayıtlar `purged` olarak kalır.

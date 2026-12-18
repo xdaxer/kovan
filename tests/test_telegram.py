@@ -29,10 +29,11 @@ class Store:
         self.db.executescript("""
             CREATE TABLE items(n,s,id);
             INSERT INTO items VALUES(21,'s','2471a600-0000-4000-8000-000000000001'),(22,'s','00abcd00-0000-4000-8000-000000000002');
-            CREATE TABLE notices(key,kind,item_n,day,state,tries,retry_at);
+            CREATE TABLE notices(key,kind,item_n,day,state,tries,retry_at,reason,open_count);
             CREATE TABLE auto_days(day,used);
             INSERT INTO auto_days VALUES ('2026-01-01',100);
-            INSERT INTO notices VALUES ('one','message',21,NULL,'pending',0,0);
+            INSERT INTO notices(key,kind,item_n,day,state,tries,retry_at)
+                VALUES ('one','message',21,NULL,'pending',0,0);
         """)
 
     def write(self, fn):

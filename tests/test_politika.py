@@ -12,6 +12,8 @@ from kovan.sozlesme import Config, Fault, Peer
 from tests.destek import DATA, HEX, ID, OTHER_ID, TOOL, FakeClock, body, identities
 from tests.test_ayar import Accounts
 
+USAGE = {"input_tokens": 100, "output_tokens": 20}
+
 
 class Tx:
     """Gerçek CHECK ve FK'lerle bellekte, Store veya daemon gerektirmez."""
@@ -194,6 +196,8 @@ class Policy(unittest.TestCase):
         self.debit(kind="run_call")
 
     def job(self, op, **args):
+        if op == "finish":
+            args.setdefault("usage", USAGE)
         return p.job(self.tx, "job."+op, args, self.runner, self.cfg)
 
     def trigger(self):
@@ -285,7 +289,8 @@ class Policy(unittest.TestCase):
         sent = self.job("finish", **auto, action=dict(type="msg", text="Otomatik"))
         self.assertEqual(self.tx.one("SELECT auto_turns FROM items WHERE id=?", (ID,))["auto_turns"], 1)
         second = p.telegram_reply(self.tx, ID, "Bir de sor", self.agent)
-        self.assertEqual(self.tx.one("SELECT auto_turns FROM items WHERE id=?", (ID,))["auto_turns"], 0)
+        # v1.1: talimat tur sayacını sıfırlamaz. Talimat yanıtı da sayaca dokunmaz.
+        self.assertEqual(self.tx.one("SELECT auto_turns FROM items WHERE id=?", (ID,))["auto_turns"], 1)
         for request in (first, second):
             job = self.job("take")
             self.assertEqual(job["job_id"], request["job_id"])

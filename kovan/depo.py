@@ -1,6 +1,7 @@
 """Tek SQLite bağlantısı. İşlem gövdeleri eşzamanlıdır ve başka işlem açamaz."""
 
 import os
+import secrets
 import sqlite3
 import stat
 import threading
@@ -128,9 +129,42 @@ def _check_jobs(db, legacy=False):
             raise Fault("schema", table)
 
 
+_LOCAL_TABLES = ("notices", "thread_tokens", "auto_halts", "decisions")
+
+
+def _check_local(db):
+    # v1.1 yerel tabloları. Tel kayıtlarını ve kuyrukları etkilemez.
+    for table in _LOCAL_TABLES:
+        if db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone() != (
+                _queue_schema(table),):
+            raise Fault("schema", table)
+
+
 def migrate_talimat(root: Path) -> None:
     """T2/T3 veritabanını çevrimdışı yükselt. Eski işleri ve öğe numaralarını koru."""
     _migrate(root, "t4")
+
+
+def migrate_yerel(root: Path) -> None:
+    """v1.0 veritabanına v1.1 yerel tablolarını ekle. Yalnız çevrimdışı, kovand hesabıyla.
+
+    Bildirim kuyruğu yeni türlerle yeniden kurulur. Mevcut bildirimler korunur.
+    Tel protokolü, kuyruklar ve öğe numaraları değişmez.
+    """
+    _migrate(root, "v11")
+
+
+def _upgrade_local(db):
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("ALTER TABLE notices RENAME TO old_notices")
+    db.execute(_queue_schema("notices"))
+    db.execute("""INSERT INTO notices(key,kind,item_n,day,state,tries,retry_at)
+                  SELECT key,kind,item_n,day,state,tries,retry_at FROM old_notices""")
+    db.execute("DROP TABLE old_notices")
+    db.execute("CREATE INDEX notices_retry ON notices(state,retry_at)")
+    for table in _LOCAL_TABLES[1:]:
+        db.execute(_queue_schema(table))
+    _check_local(db)
 
 
 def _upgrade_jobs(db):
@@ -170,7 +204,17 @@ def _migrate(root, legacy):
     with closing(_connect(root, False, legacy)) as db, directory(root) as parent:
         name = "kovan.db.pre-" + legacy
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        os.close(os.open(name, flags, 0o600, dir_fd=parent))
+        if legacy == "v11" and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='thread_tokens'").fetchone():
+            return  # _connect tüm yerel tabloları doğruladı.
+        try:
+            os.close(os.open(name, flags, 0o600, dir_fd=parent))
+        except FileExistsError:
+            if legacy != "v11":
+                raise
+            # Önceki denemenin yedeğini değiştirmeden güncel DB'yi yeniden yedekle.
+            name += "." + secrets.token_hex(8)
+            os.close(os.open(name, flags, 0o600, dir_fd=parent))
         with closing(sqlite3.connect(root / "var/lib/kovan" / name)) as backup:
             db.backup(backup)
             _check(backup)
@@ -178,6 +222,8 @@ def _migrate(root, legacy):
         db.row_factory = None
         if legacy == "t4":
             _upgrade_jobs(db)
+        elif legacy == "v11":
+            _upgrade_local(db)
         else:
             db.execute("BEGIN IMMEDIATE")
             db.execute("ALTER TABLE inbox RENAME TO old_inbox")
@@ -234,8 +280,14 @@ def _connect(root, create, legacy=False):
                 db.execute("PRAGMA user_version").fetchone() != (1,)):
             raise Fault("storage")
         _check_queues(db, legacy)
-        if not legacy or legacy == "t4":
-            _check_jobs(db, legacy)
+        if legacy in (False, "t4", "v11"):
+            _check_jobs(db, legacy == "t4")
+        if not legacy:
+            _check_local(db)
+        elif legacy == "v11" and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name IN ('thread_tokens','auto_halts','decisions')"
+        ).fetchone():
+            _check_local(db)
         _check(db)
         db.row_factory = sqlite3.Row
         return db
@@ -313,15 +365,19 @@ class Store:
                     (SELECT count(*) FROM outbox WHERE s=t.s AND receipt IS NULL) AS queued,
                     (SELECT max(seq) FROM outbox WHERE s=t.s AND state='acked') AS last_ack,
                     (SELECT count(*) FROM items WHERE s=t.s AND state IN ('draft','pending_owner'))
-                    AS pending FROM streams AS t WHERE state!='retired'
+                    AS pending, (SELECT coalesce(max(n),0) FROM events) AS imlec
+                    FROM streams AS t WHERE state!='retired'
                     ORDER BY state='active' DESC, created DESC LIMIT 1""", ()) or {}
             if op == "events":
                 after = args.get("after", 0)
                 if type(after) is not int or not 0 <= after < 2**63:
                     raise Fault("schema", "after")
+                # Öğe alanları yalnız yerel sıra, yön ve tür. İçerik okunmaz.
                 return {"items": tx.all("""
-                    SELECT n AS cursor,kind,item_id,created FROM events
-                    WHERE n>? ORDER BY n LIMIT 100""", (after,))}
+                    SELECT e.n AS cursor,e.kind,e.item_id,e.created,
+                    i.n AS item_n,i.dir AS item_dir,i.type AS item_type FROM events e
+                    LEFT JOIN items i ON i.s=e.s AND i.id=e.item_id
+                    WHERE e.n>? ORDER BY e.n LIMIT 100""", (after,))}
             raise Fault("schema", "op")
 
         return self.write(read)

@@ -164,7 +164,17 @@ def validate_action(action):
                               "reply_to": None, "subject": "x", "text": action[key]})
 
 
-def _result(raw):
+def _usage(obj):
+    """Yalnız sayısal token alanları. Eksik veya bozuk ölçüm None olur, uydurulmaz."""
+    from .politika import USAGE_KEYS, tokens
+    usage = obj.get("usage") if isinstance(obj, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    picked = {k: usage[k] for k in USAGE_KEYS if k in usage}
+    return picked if tokens(picked) is not None else None
+
+
+def _result(raw, meter=None):
     # Claude üst verisinde kesirli maliyet bulunabilir. Eylem ise dar JSON'dur.
     def unique(pairs):
         if len(pairs) != len(dict(pairs)):
@@ -176,6 +186,9 @@ def _result(raw):
 
     try:
         obj = json.loads(raw.decode(), object_pairs_hook=unique, parse_constant=invalid)
+        if meter is not None:
+            # Eylem reddedilse de harcanan token sayılır.
+            meter["usage"] = _usage(obj)
         if (not isinstance(obj, dict) or obj.get("type") != "result"
                 or obj.get("subtype") != "success" or obj.get("is_error") is not False
                 or not isinstance(obj.get("result"), str)):
@@ -198,7 +211,7 @@ async def _read(stream, limit):
             raise Fault("too_large")
 
 
-async def _communicate(proc, payload):
+async def _communicate(proc, payload, meter=None):
     async def feed():
         proc.stdin.write(payload)
         await proc.stdin.drain()
@@ -209,15 +222,19 @@ async def _communicate(proc, payload):
     try:
         raw, _, _, status = await asyncio.gather(*tasks)
         if status:
+            if meter is not None:
+                with suppress(Fault, ValueError, RecursionError):
+                    meter["usage"] = _usage(json.loads(raw.decode()))
             raise Fault("internal")
-        return _result(raw)
+        return _result(raw, meter)
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def invoke(job: Obj) -> Obj:
+async def invoke(job: Obj, meter: Obj | None = None) -> Obj:
+    """meter verilirse model başladığında started, sonuçta usage alanı yazılır."""
     kasa = job["kasa"]
     _profile(kasa)
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE",
@@ -236,8 +253,10 @@ async def invoke(job: Obj) -> Obj:
         *_argv(job["model"], kasa), cwd=PROFILE / "empty", env=env,
         close_fds=True, start_new_session=True, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    if meter is not None:
+        meter.update(started=True, usage=None)
     try:
-        action = await asyncio.wait_for(_communicate(proc, payload), TIMEOUT)
+        action = await asyncio.wait_for(_communicate(proc, payload, meter), TIMEOUT)
         if instruction and action["type"] not in ("msg", "sor", "none"):
             raise Fault("policy")
         return action
@@ -267,21 +286,28 @@ def runner_lock(directory):
         os.close(fd)
 
 
-async def _work(job):
+def _measured(meter):
+    # Model başlamadıysa alan yok. Başladıysa ölçüm ya sayılardır ya da null.
+    return {"usage": meter.get("usage")} if meter.get("started") else {}
+
+
+async def _work(job, meter=None):
     ref = {k: job[k] for k in ("trigger_id", "lease")}
+    meter = {} if meter is None else meter
     try:
-        action = await invoke(job)
+        action = await invoke(job, meter)
     except (Fault, OSError) as exc:
         code = exc.code if isinstance(exc, Fault) and exc.code in FAIL_CODES else "internal"
-        await ipc.call("job.fail", dict(ref, code=code))
+        await ipc.call("job.fail", dict(ref, code=code, **_measured(meter)))
         return
     try:
-        await ipc.call("job.finish", dict(ref, policy_rev=job["policy_rev"], action=action))
+        await ipc.call("job.finish", dict(ref, policy_rev=job["policy_rev"], action=action,
+                                          usage=meter.get("usage")))
     except Fault as exc:
         if exc.code not in ("policy", "schema", "stale_catalog", "too_large"):
             raise
         code = "policy" if exc.code == "stale_catalog" else exc.code
-        await ipc.call("job.fail", dict(ref, code=code))
+        await ipc.call("job.fail", dict(ref, code=code, **_measured(meter)))
 
 
 async def _session():
@@ -291,8 +317,9 @@ async def _session():
         try:
             while True:
                 job = await ipc.call("job.take", {})
+                meter = {}
                 if job:
-                    work = asyncio.create_task(_work(job))
+                    work = asyncio.create_task(_work(job, meter))
                 while True:
                     if work:
                         await asyncio.wait((work, change), return_when=asyncio.FIRST_COMPLETED)
@@ -309,7 +336,8 @@ async def _session():
                         await asyncio.gather(work, return_exceptions=True)
                         work = None
                         await ipc.call("job.fail", {"trigger_id": job["trigger_id"],
-                                       "lease": job["lease"], "code": "policy"})
+                                       "lease": job["lease"], "code": "policy",
+                                       **_measured(meter)})
                         break
         finally:
             tasks = [t for t in (change, work) if t]

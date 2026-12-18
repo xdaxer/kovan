@@ -106,8 +106,9 @@ def _with_code(item):
 def render(data: Obj, json_mode: bool) -> str:
     # Yalnız dış öğeyi genişlet. Niyet, içerik ve onay özeti aynen kalır.
     data = _with_code(data)
-    if "items" in data:
-        data = dict(data, items=[_with_code(item) for item in data["items"]])
+    for key in ("items", "bizden", "karsidan"):
+        if type(data.get(key)) is list:
+            data = dict(data, **{key: [_with_code(item) for item in data[key]]})
     if json_mode:
         return _json(dict(v=1, ok=True, data=data))
     width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
@@ -150,7 +151,7 @@ def _parser():
         cmd = parent.add_parser(name)
         cmd.set_defaults(op=op)
         for key in positions:
-            cmd.add_argument(key, type=_id if key == "id" else str)
+            cmd.add_argument(key, type=_id if key in ("id", "konu") else str)
         return cmd
 
     def group(name):
@@ -191,9 +192,13 @@ def _parser():
         cmd.add_argument("--sonra", type=_number, default=0)
         cmd.add_argument("--adet", type=_number, default=20)
     add(files, "al", "fetch", "id", "hedef")
-    purge = add(files, "temizle", "purge").add_mutually_exclusive_group(required=True)
+    clean = add(files, "temizle", "purge")
+    clean.add_argument("--onizle", action="store_true", help="Silmeden boşalacak alanı göster")
+    purge = clean.add_mutually_exclusive_group(required=True)
     purge.add_argument("id", type=_id, nargs="?")
     purge.add_argument("--once", type=_number, metavar="GUN")
+    purge.add_argument("--gonderilen", action="store_true", default=None,
+                       help="Yalnız complete=true doğrulanmış giden Kovan kopyaları")
     config = group("ayar")
     add(config, "goster", "config")
     add(config, "dogrula", "validate").add_argument("--dosya")
@@ -205,14 +210,37 @@ def _parser():
     pin.add_argument("--x-fp", required=True)
     pin.add_argument("--yenile", action="store_true")
     listen = add(main, "dinle", "watch")
-    listen.add_argument("--sonra", type=_number)
+    cursor = listen.add_mutually_exclusive_group()
+    cursor.add_argument("--imlec", type=_number, help="Olay imleci (events.n), dahil değil")
+    cursor.add_argument("--sonra", type=_number, help=argparse.SUPPRESS)
     listen.add_argument("--bir", action="store_true")
     listen.add_argument("--bekle", type=_number)
+    listen.add_argument("--tur", action="append", choices=ipc.EVENT_KINDS)
+    listen.add_argument("--yon", choices=("in", "out"))
     auto = group("oto")
     add(auto, "durum", "auto.status")
     add(auto, "devam", "auto.resume", "id")
     add(auto, "ac", "enable")
     add(auto, "kapat", "disable")
+    add(auto, "olcum-sifirla", "auto.unhalt").description = (
+        "Ölçüm alınamadığı için duran otomasyonu sahip kararıyla yeniden serbest bırakır.")
+    threads = group("konu")
+    for cmd in (add(threads, "liste", "threads"),):
+        cmd.add_argument("--sonra", type=_number, default=0)
+        cmd.add_argument("--adet", type=_number, default=20)
+    add(threads, "disa-aktar", "export", "konu", "hedef").description = (
+        "Sahip talepli Markdown dışa aktarımı. Dosya 0600 olur, imza kanıtı değildir.")
+    add(main, "gundem", "agenda").add_argument("--kisa", action="store_true")
+    trace = add(main, "teslim", "trace").add_mutually_exclusive_group(required=True)
+    trace.add_argument("id", type=_id, nargs="?")
+    trace.add_argument("--kod")
+    add(main, "izinler", "permissions")
+    decisions = group("karar")
+    listing = add(decisions, "liste", "decisions")
+    listing.add_argument("--durum", choices=ipc.DECISIONS)
+    listing.add_argument("--sonra", type=_number, default=0)
+    listing.add_argument("--adet", type=_number, default=20)
+    add(decisions, "isaretle", "decision.set", "id").add_argument("durum", choices=ipc.DECISIONS)
     return root
 
 
@@ -301,12 +329,91 @@ async def _number_for_code(code):
     return found["n"]
 
 
+def _visible(text):
+    """Markdown kod bloğu içinde de görünmez karakter kalmasın. LF korunur."""
+    out = []
+    for char in text:
+        cat = unicodedata.category(char)
+        if char == "\\":
+            out.append("\\\\")
+        elif char != "\n" and cat in ("Cc", "Cf", "Cs", "Zl", "Zp"):
+            code = ord(char)
+            out.append(f"\\x{code:02x}" if code < 256 else f"\\u{code:04x}"
+                       if code <= 65535 else f"\\U{code:08x}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _fenced(text):
+    # Kod bloğunda bağlantı, HTML, vurgu ve başlık yorumlanmaz. Çit içerikteki en uzun
+    # ters tırnak dizisinden uzun olduğundan içerik bloğu erken kapatamaz.
+    text = _visible(text)
+    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{text}\n{fence}"
+
+
+def _iso(ms):
+    return datetime.fromtimestamp(ms // 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def export_markdown(pages, now_ms):
+    """Güvenilir alanlar yalnız yerel n, kod, yön, zaman ve imza durumu. Metin hep çitte."""
+    head = pages[0]["konu"]
+    items = [item for page in pages for item in page["items"]]
+    counts = {}
+    for item in items:
+        counts[item["imza"]] = counts.get(item["imza"], 0) + 1
+    lines = ["# Kovan konu dışa aktarımı", "", "> " + pages[0]["not"], "",
+             f"- Konu kodu: {short_code(head['id'])} (yerel #{head['n']})",
+             f"- Dışa aktarım: {_iso(now_ms)}",
+             f"- Mesaj: {len(items)}",
+             "- İmza durumu: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())), "",
+             "## Konu başlığı", "", _fenced(head["baslik"]), "", "## Mesajlar", ""]
+    for item in items:
+        side = "gelen" if item["dir"] == "in" else "giden"
+        lines.append(f"### #{item['n']} · {side} · {_iso(item['created'])} · "
+                     f"kod {short_code(item['id'])} · imza {item['imza']}")
+        if item["reply_to"]:
+            lines.append(f"Yanıtladığı: kod {short_code(item['reply_to'])}")
+        lines += ["", _fenced(item["text"]), ""]
+    lines += ["> " + pages[0]["not"], ""]
+    return "\n".join(lines)
+
+
+async def _export(args):
+    path = Path(args.pop("hedef")).absolute()
+    pages, after = [], 0
+    while after is not None:
+        page = await ipc.call("export", dict(konu=args["konu"], sonra=after))
+        pages.append(page)
+        after = page["next"]
+    raw = export_markdown(pages, Clock().wall_ms()).encode()
+    with _publish(path) as target:
+        os.fchmod(target.fileno(), 0o600)
+        target.write(raw)
+    counts = {}
+    for item in (i for page in pages for i in page["items"]):
+        counts[item["imza"]] = counts.get(item["imza"], 0) + 1
+    return dict(yol=str(path), bayt=len(raw), mesaj=sum(counts.values()), imza=counts,
+                izin="0600", **{"not": pages[0]["not"]})
+
+
 async def _execute(op, args, json_mode):
     def output(data):
         print(render(data, json_mode), flush=True)
 
     if op == "purge":
         args = {k: v for k, v in args.items() if v is not None}
+        if args.pop("onizle"):
+            op = "purge.preview"
+    if op == "trace":
+        args = {k: v for k, v in args.items() if v is not None}
+    if op == "decisions":
+        args = {k: v for k, v in args.items() if v is not None}
+    if op == "agenda" and not args["kisa"]:
+        args.pop("kisa")
     if op in ("draft.msg", "telegram.reply"):
         if args.pop("stdin"):
             args["metin"] = _stdin(65536).decode()
@@ -318,15 +425,29 @@ async def _execute(op, args, json_mode):
         raw = args["parametre"]
         args["parametre"] = decode(_stdin(262144) if raw == "-" else raw.encode(), 262144, False)
     if op == "watch":
-        opts = {k: v for k, v in args.items() if v is not None}
-        ipc.validate(op, opts)
+        if args["sonra"] is not None:
+            # oku --sonra öğe numarası, dinle imleci olay numarasıdır. Eski ad korunur.
+            print("uyarı: dinle --sonra kullanımdan kalkıyor, --imlec kullanın "
+                  "(olay imleci, öğe numarası değil)", file=sys.stderr, flush=True)
+        cursor = args["imlec"] if args["imlec"] is not None else args["sonra"]
+        kinds = list(dict.fromkeys(args["tur"])) if args["tur"] else None
+        opts = dict(sonra=cursor, bir=args["bir"], bekle=args["bekle"], tur=kinds,
+                    yon=args["yon"])
+        ipc.validate(op, {k: v for k, v in opts.items() if v is not None})
         async def listen():
-            async with ipc.watch(args["sonra"]) as events:
+            async with ipc.watch(cursor, kinds, args["yon"]) as events:
                 async for event in events:
-                    output(asdict(event))
+                    view = {k: v for k, v in asdict(event).items()
+                            if v is not None or k == "item_id"}
+                    if event.item_id is not None:
+                        view["kod"] = short_code(event.item_id)
+                    output(view)
                     if args["bir"]:
                         break
         await asyncio.wait_for(listen(), args["bekle"])
+        return
+    if op == "export":
+        output(await _export(args))
         return
     if op == "draft.file":
         data = await _upload(args)

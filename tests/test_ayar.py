@@ -124,6 +124,86 @@ class SettingsTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Fault):
                     self.load()
 
+    def bounded(self, **changes):
+        doc = deepcopy(self.raw)
+        doc["otomatik"].update(kapsam="konular", konular=["00000000-0000-4000-8000-0000000000a1"],
+                               bitis="2026-12-31T18:00:00Z", konu_token_butcesi=200000)
+        for key, value in changes.items():
+            if value is None:
+                doc["otomatik"].pop(key)
+            else:
+                doc["otomatik"][key] = value
+        return doc
+
+    def test_v11_bounded_scope_schema(self):
+        # Eski ayar dosyası (yeni alanlar olmadan) aynen geçerli kalır.
+        self.assertEqual(ayar.automation(self.load().raw),
+                         dict(kapsam="hepsi", konular=[], bitis=None, konu_token_butcesi=0))
+        self.write(self.bounded())
+        cfg = self.load()
+        self.assertEqual(ayar.automation(cfg.raw)["kapsam"], "konular")
+        self.assertEqual(ayar.expiry_ms("2026-12-31T18:00:00Z"), 1798740000000)
+        perms = dict(self.raw["otomatik"]["izinler"])
+        bad = [
+            dict(bitis=None), dict(konular=None), dict(konular=[]),
+            dict(konular=["00000000-0000-4000-8000-0000000000a1"] * 2),
+            dict(konular=["00000000-0000-1000-8000-0000000000a1"]), dict(konular=[1]),
+            dict(konular=["X0000000-0000-4000-8000-0000000000a1"]),
+            dict(konular="00000000-0000-4000-8000-0000000000a1"),
+            dict(konular=[f"00000000-0000-4000-8000-{i:012x}" for i in range(101)]),
+            dict(konu_tur_siniri=0),
+            dict(izinler=dict(perms, mesaj=False)), dict(izinler=dict(perms, arac_cagir=True)),
+            dict(izinler=dict(perms, arac_sun=True)), dict(izinler=dict(perms, dosya=True)),
+            dict(izinler=dict(perms, kod=True)),
+            dict(bitis="2026-12-31 18:00:00Z"), dict(bitis="2026-12-31T18:00:00+00:00"),
+            dict(bitis="2026-02-30T00:00:00Z"), dict(bitis=1798740000000),
+            dict(kapsam="hepsi"), dict(kapsam="bazi"), dict(kapsam=None, konular=["x"]),
+            dict(konu_token_butcesi=-1), dict(konu_token_butcesi=True),
+            dict(konu_token_butcesi=10**10 + 1),
+        ]
+        for change in bad:
+            with self.subTest(change=change), self.assertRaises(Fault):
+                self.write(self.bounded(**change))
+                self.load()
+        # Süre ve konu bütçesi tüm otomasyon için de kullanılabilir.
+        doc = deepcopy(self.raw)
+        doc["otomatik"].update(bitis="2026-12-31T18:00:00Z", konu_token_butcesi=0)
+        self.write(doc)
+        self.assertEqual(ayar.automation(self.load().raw)["kapsam"], "hepsi")
+        # Otomasyon kapalıyken de hazırlanabilir. Kapsam kuralları yine uygulanır.
+        doc = self.bounded()
+        doc["otomatik"]["acik"] = False
+        self.write(doc)
+        self.load()
+
+    def test_v11_file_retention_schema(self):
+        doc = deepcopy(self.raw)
+        doc["dosya"].update(saklama_gun=30, gonderilen_sil=True)
+        self.write(doc)
+        self.assertEqual(self.load().raw["dosya"]["saklama_gun"], 30)
+        for key, value in (("saklama_gun", -1), ("saklama_gun", 3651), ("saklama_gun", True),
+                           ("gonderilen_sil", 1), ("gonderilen_sil", None), ("silme", True)):
+            doc = deepcopy(self.raw)
+            doc["dosya"][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(Fault):
+                self.write(doc)
+                self.load()
+
+    def test_v11_new_ops_authorization(self):
+        cfg = Config(dict(self.raw, yerel=dict(ajan="ajan", sahip="owner", kosucu="runner"),
+                          onay_kipi="sahip-hesabi"), "x")
+        agent, owner, runner = Peer(3, 13, 1), Peer(4, 14, 1), Peer(5, 15, 1)
+        for op in ("threads", "agenda", "trace", "permissions", "decisions", "purge.preview"):
+            ayar.authorize(agent, op, cfg)
+            ayar.authorize(owner, op, cfg)
+            with self.assertRaises(Fault):
+                ayar.authorize(runner, op, cfg)
+        for op in ("export", "decision.set", "auto.unhalt"):
+            ayar.authorize(owner, op, cfg)
+            for peer in (agent, runner):
+                with self.subTest(op=op, peer=peer), self.assertRaises(Fault):
+                    ayar.authorize(peer, op, cfg)
+
     def pin(self, index=0):
         bundle = public(identities()[index])
         for name in ("ed_public", "x_public", "ed_fp", "x_fp"):

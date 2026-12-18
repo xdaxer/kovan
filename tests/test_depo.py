@@ -2,8 +2,9 @@ import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from unittest.mock import patch
 
-from kovan.depo import Store, migrate_talimat
+from kovan.depo import Store, migrate_talimat, migrate_yerel
 from kovan.sozlesme import Fault
 from tests.destek import FakeClock, temp_root
 
@@ -26,7 +27,8 @@ class StoreTests(unittest.TestCase):
             tables = tx.all("SELECT name FROM sqlite_master WHERE type='table'", ())
             self.assertEqual({r["name"] for r in tables} - {"sqlite_sequence"}, set(
                 "streams items drafts outbox inbox threads messages catalogs calls files "
-                "auto_jobs auto_days auto_debits events notices audit meta".split()))
+                "auto_jobs auto_days auto_debits events notices audit meta "
+                "thread_tokens auto_halts decisions".split()))
         self.store.write(check)
         for suffix in ("", "-wal", "-shm"):
             self.assertEqual(self.path.with_name("kovan.db"+suffix).stat().st_mode & 0o777, 0o600)
@@ -86,6 +88,60 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(Fault, "storage"):
             Store.open(self.root, self.clock)
         self.assertFalse(self.path.exists())
+
+    def test_v11_offline_local_upgrade(self):
+        """v1.0 (5146c08) DB'si: bildirimler korunur, yeni yerel tablolar eklenir."""
+        self.store.close()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript("""
+DROP TABLE thread_tokens; DROP TABLE auto_halts; DROP TABLE decisions; DROP TABLE notices;
+CREATE TABLE notices (
+    key TEXT NOT NULL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('message','call','result','file','approval','limit','thread_limit')),
+    item_n INTEGER REFERENCES items(n) ON DELETE RESTRICT, day TEXT,
+    state TEXT NOT NULL CHECK(state IN ('pending','sent','failed')),
+    tries INTEGER NOT NULL CHECK(tries >= 0), retry_at INTEGER NOT NULL
+);
+CREATE INDEX notices_retry ON notices(state,retry_at);
+INSERT INTO streams VALUES('s','a','b','client',1,1,'active',NULL,0);
+INSERT INTO items(n,s,id,dir,type,state,thread,created,origin)
+    VALUES(5,'s','m','in','msg','accepted','m',0,'peer');
+INSERT INTO notices VALUES('message:m','message',5,NULL,'failed',4,0);
+INSERT INTO notices VALUES('limit:2026-01-01','limit',NULL,'2026-01-01','pending',1,9);
+""")
+        with self.assertRaises(Fault) as caught:
+            Store.open(self.root, self.clock)
+        self.assertEqual((caught.exception.code, caught.exception.field), ("schema", "notices"))
+        backup = self.path.with_name("kovan.db.pre-v11")
+        with patch("kovan.depo._upgrade_local", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                migrate_yerel(self.root)
+        original = backup.read_bytes()
+        migrate_yerel(self.root)
+        self.assertEqual(len(list(backup.parent.glob("kovan.db.pre-v11.*"))), 1)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        with closing(Store.open(self.root, self.clock)) as store:
+            def verify(tx):
+                self.assertEqual(tx.all("SELECT key,kind,item_n,day,state,tries,retry_at,reason,"
+                                        "open_count FROM notices ORDER BY key", ()), [
+                    dict(key="limit:2026-01-01", kind="limit", item_n=None, day="2026-01-01",
+                         state="pending", tries=1, retry_at=9, reason=None, open_count=None),
+                    dict(key="message:m", kind="message", item_n=5, day=None, state="failed",
+                         tries=4, retry_at=0, reason=None, open_count=None)])
+                tx.execute("""INSERT INTO notices(key,kind,item_n,state,tries,retry_at,reason,
+                              open_count) VALUES('d','thread_done',5,'pending',0,0,'sure',0)""", ())
+                for sql in ("""INSERT INTO notices(key,kind,item_n,state,tries,retry_at)
+                               VALUES('x','thread_done',5,'pending',0,0)""",
+                            """INSERT INTO notices(key,kind,item_n,state,tries,retry_at,reason,
+                               open_count) VALUES('y','message',5,'pending',0,0,'tur',1)"""):
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        tx.execute(sql, ())
+                self.assertFalse(tx.all("PRAGMA foreign_key_check", ()))
+            store.write(verify)
+        # Tekrar çalıştırma yedeğin üzerine yazmaz ve şemayı değiştirmez.
+        migrate_yerel(self.root)
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(len(list(backup.parent.glob("kovan.db.pre-v11.*"))), 1)
 
     def test_offline_instruction_upgrade(self):
         self.store.close()

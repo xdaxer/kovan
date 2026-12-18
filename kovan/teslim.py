@@ -324,6 +324,12 @@ class Delivery:
             result = self.store.write(lambda tx: self._finish(tx, receipt, step))
             if isinstance(result, Fault):
                 raise result
+            if isinstance(result, str):
+                # DB'de purged kalıcı. Silme kesilirse recover() başlangıçta tamamlar.
+                try:
+                    dosya.purge_copy(self.store.root, {"id": result, "dir": "out"})
+                except Fault:
+                    pass
 
     def _finish(self, tx, receipt, step):
         matched = self._match(tx, receipt)
@@ -340,12 +346,22 @@ class Delivery:
                       body=CASE WHEN type='file.chunk' THEN NULL ELSE body END WHERE s=? AND seq=?""",
                    (state, _pack(receipt), self.s, seq))
         now = self.store.clock.wall_ms()
+        sender_copy = None
         if row["type"].startswith("file."):
             dosya.acknowledge(tx, self.s, mid, data, rejected, now)
             if step:
                 self.enqueue(tx, step[0], str(uuid4()), step[1])
             if row["type"] != "file.offer":
                 state = None
+            if (row["type"] == "file.done" and not rejected and data["complete"] is True
+                    and self.cfg is not None and self.cfg.raw["dosya"].get("gonderilen_sil")):
+                # Yalnız alıcının tam SHA-256 doğrulamasını imzalayan complete=true makbuzu.
+                if tx.execute("""UPDATE files SET state='purged',updated=?
+                                 WHERE s=? AND id=? AND state='complete'""", (now, self.s, mid)):
+                    tx.execute("UPDATE items SET state='purged' WHERE s=? AND id=?", (self.s, mid))
+                    tx.execute("""INSERT INTO audit(s,item_id,uid,action,time,code)
+                                  VALUES(?,?,NULL,'purge',?,'sender-copy')""", (self.s, mid, now))
+                    sender_copy = mid
         elif row["type"] in ("tool.call", "tool.result"):
             if not rejected:
                 state = "accepted" if row["type"] == "tool.call" else "closed"
@@ -358,6 +374,7 @@ class Delivery:
                    (self.s, None if row["type"] in ("tool.list", "relay.msg") else mid, now))
         if not rejected:
             telegram.queue_peer(tx, self.cfg, self.s, row["type"], mid, now)
+        return sender_copy
 
     def recover(self) -> None:
         with self.store.disk_lock:

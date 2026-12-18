@@ -25,14 +25,27 @@ FIELDS = {
     "draft.msg": "baslik metin konu yanit otomatik", "draft.call": "name parametre konu otomatik",
     "draft.file": "name size kod konu otomatik", "preview": "id", "approve": "id ozet",
     "cancel": "id", "tools": "karsi", "files": "sonra adet", "fetch": "id",
-    "config": "", "validate": "", "public": "", "watch": "sonra bir bekle",
-    "purge": "id once", "auto.resume": "id",
+    "config": "", "validate": "", "public": "", "watch": "sonra bir bekle tur yon",
+    "purge": "id once gonderilen", "auto.resume": "id",
     "telegram.reply": "kimden n metin",
     "auto.status": "", "admin.rev": "", "job.take": "",
-    "job.finish": "trigger_id lease policy_rev action", "job.fail": "trigger_id lease code",
+    "job.finish": "trigger_id lease policy_rev action usage",
+    "job.fail": "trigger_id lease code usage",
+    # v1.1 yerel görünümler. Tel protokolüne dokunmaz.
+    "threads": "sonra adet", "agenda": "kisa", "export": "konu sonra", "trace": "id kod",
+    "permissions": "", "decisions": "durum sonra adet", "decision.set": "id durum",
+    "auto.unhalt": "", "purge.preview": "id once gonderilen",
 }
 OPTIONAL = {"hepsi", "konu", "sonra", "adet", "isaretleme", "yanit", "otomatik",
-            "karsi", "bir", "bekle"}
+            "karsi", "bir", "bekle", "tur", "yon", "usage", "kisa", "durum"}
+# Tam olarak biri verilmesi gereken seçenekler.
+EXACT = {"purge": ({"id"}, {"once"}, {"gonderilen"}),
+         "purge.preview": ({"id"}, {"once"}, {"gonderilen"}),
+         "trace": ({"id"}, {"kod"})}
+REQUIRED = {"export": {"konu"}, "decision.set": {"id", "durum"}}
+EVENT_KINDS = ("message", "call", "result", "file", "approval", "delivery", "policy", "limit",
+               "job", "fault")
+DECISIONS = ("open", "accepted", "rejected", "deferred")
 
 
 def _require(ok, field=None):
@@ -55,17 +68,34 @@ def _int(n, low=0, high=MAX_INT):
 def validate(op, args):
     _require(type(op) is str and op in FIELDS and type(args) is dict)
     keys = set(FIELDS[op].split())
-    required = keys if op == "draft.file" else keys - OPTIONAL
-    if op == "purge":
-        _require(args.keys() in ({"id"}, {"once"}))
+    required = keys if op == "draft.file" else (keys - OPTIONAL) | REQUIRED.get(op, set())
+    if op in EXACT:
+        _require(args.keys() in EXACT[op])
         if "once" in args:
             _require(_int(args["once"], 1, MAX_INT // 86400000), "once")
     else:
         _require(required <= args.keys() <= keys)
     for key, value in args.items():
-        if key in ("konu", "yanit", "id"):
+        if key == "kod" and op == "trace":
+            _require(type(value) is str and re.fullmatch("[0-9a-f]{6}", value), key)
+        elif key == "konu" and op == "export":
+            _require(_uuid(value) or _int(value, 1), key)
+        elif key in ("konu", "yanit", "id"):
             _require(_uuid(value) or _int(value, 1) or (key != "id" and value is None), key)
-        elif key in ("hepsi", "isaretleme", "otomatik", "kod", "karsi", "bir"):
+        elif key == "gonderilen":
+            _require(value is True, key)
+        elif key == "tur":
+            _require(type(value) is list and 1 <= len(value) <= len(EVENT_KINDS)
+                     and len(set(value)) == len(value)
+                     and all(kind in EVENT_KINDS for kind in value), key)
+        elif key == "yon":
+            _require(value in ("in", "out"), key)
+        elif key == "durum":
+            _require(value in DECISIONS, key)
+        elif key == "usage":
+            from .politika import tokens
+            _require(value is None or tokens(value) is not None, key)
+        elif key in ("hepsi", "isaretleme", "otomatik", "kod", "karsi", "bir", "kisa"):
             _require(type(value) is bool, key)
         elif key in ("size", "sonra"):
             _require(_int(value), key)
@@ -158,9 +188,16 @@ async def call(op: str, args: Obj) -> Obj:
         return await _response(reader, rid)
 
 
+_EVENT = {"cursor", "kind", "item_id", "created"}
+
+
 @asynccontextmanager
-async def watch(after):
+async def watch(after, kinds=None, direction=None):
     args = {} if after is None else {"sonra": after}
+    if kinds:
+        args["tur"] = list(kinds)
+    if direction is not None:
+        args["yon"] = direction
     async with _request("watch", args) as (reader, _, rid):
         # İlk boş yanıt, kuyruk taramasından önce cursor'un sabitlendiğini bildirir.
         first = await _response(reader, rid)
@@ -169,11 +206,13 @@ async def watch(after):
             while True:
                 if not data:
                     data = await _response(reader, rid, None)
-                _require(data.keys() == {"cursor", "kind", "item_id", "created"}
+                _require(data.keys() in (_EVENT, _EVENT | {"n", "dir"})
                          and _int(data["cursor"], 1) and _int(data["created"])
                          and (data["item_id"] is None or _uuid(data["item_id"]))
-                         and data["kind"] in ("message", "call", "result", "file", "approval",
-                                              "delivery", "policy", "limit", "job", "fault"))
+                         and data["kind"] in EVENT_KINDS)
+                if "n" in data:
+                    _require(data["item_id"] is not None and _int(data["n"], 1)
+                             and data["dir"] in ("in", "out"))
                 yield Event(**data)
                 data = None
         yield events()
@@ -266,9 +305,34 @@ async def _events(ctx, peer, args, rid, reader, writer):
         await asyncio.gather(disconnected, stream, return_exceptions=True)
 
 
+def is_owner(peer, cfg):
+    try:
+        ayar.authorize(peer, "approve", cfg)
+        return True
+    except Fault:
+        return False
+
+
+def _visible(row, owner, kinds, direction):
+    # Yalnız sahibin okuyabildiği aktarım öğeleri diğer rollere hiç gösterilmez.
+    if row["item_type"] == "relay.msg" and not owner:
+        return False
+    if kinds and row["kind"] not in kinds:
+        return False
+    return direction is None or row["item_dir"] == direction
+
+
+def _event_view(row):
+    view = {k: row[k] for k in ("cursor", "kind", "item_id", "created")}
+    if row["item_n"] is not None:
+        view.update(n=row["item_n"], dir=row["item_dir"])
+    return view
+
+
 async def _send_events(ctx, peer, args, rid, writer):
     from .ayar import authorize
     after = args.get("sonra")
+    kinds, direction = set(args.get("tur") or ()), args.get("yon")
     if after is None:
         after = ctx.store.write(lambda tx: tx.one(
             "SELECT coalesce(max(n),0) AS n FROM events", ())["n"])
@@ -277,10 +341,13 @@ async def _send_events(ctx, peer, args, rid, writer):
         if getattr(ctx, "fault", None):
             raise Fault("config")
         authorize(peer, "watch", ctx.cfg)
+        owner = is_owner(peer, ctx.cfg)
         rows = ctx.store.query("events", {"after": after})["items"]
         for row in rows:
-            await _send(writer, _reply(rid, row))
             after = row["cursor"]
+            if not _visible(row, owner, kinds, direction):
+                continue
+            await _send(writer, _reply(rid, _event_view(row)))
             if args.get("bir"):
                 return
         if not rows:

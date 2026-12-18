@@ -112,12 +112,174 @@ def _tool(cat, data):
     return tool
 
 
+GATES = ("olcum", "bitis", "kapsam", "konu_token")
+REASONS = ("tur", "butce", "sure", "olcum")
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+              "cache_read_input_tokens")
+
+
+def expired(cfg: Config, now: Ms) -> bool:
+    bitis = cfg.raw["otomatik"].get("bitis")
+    return bitis is not None and now >= ayar.expiry_ms(bitis)
+
+
+def bounded(cfg: Config, thread) -> bool:
+    auto = cfg.raw["otomatik"]
+    return auto.get("kapsam", "hepsi") == "konular" and thread in auto["konular"]
+
+
+def halted(tx, s) -> bool:
+    return tx.one("SELECT 1 FROM auto_halts WHERE s=? AND cleared IS NULL", (s,)) is not None
+
+
+def thread_used(tx, s, thread) -> int:
+    row = tx.one("SELECT used FROM thread_tokens WHERE s=? AND thread=?", (s, thread))
+    return row["used"] if row else 0
+
+
+def gate(tx: Tx, cfg: Config, s, thread, now: Ms) -> None:
+    """Her otomatik kararın ortak kapısı: ölçüm durması, süre, kapsam ve konu bütçesi.
+
+    Sahip onayı ve Telegram talimatı bu kapıdan geçmez. Günlük ve tur sınırı ayrıca uygulanır.
+    """
+    auto = cfg.raw["otomatik"]
+    if halted(tx, s):
+        raise Fault("policy", "olcum")
+    if expired(cfg, now):
+        raise Fault("policy", "bitis")
+    if auto.get("kapsam", "hepsi") == "konular" and thread not in auto["konular"]:
+        raise Fault("policy", "kapsam")
+    limit = auto.get("konu_token_butcesi", 0)
+    if limit and thread and thread_used(tx, s, thread) >= limit:
+        raise Fault("policy", "konu_token")
+
+
+def open_count(tx, s, thread) -> int:
+    """Konudaki açık madde: onay bekleyen taslaklar ve durumu açık KARAR mesajları."""
+    return tx.one("""SELECT
+        (SELECT count(*) FROM items WHERE s=? AND thread=? AND state IN ('draft','pending_owner'))
+        + (SELECT count(*) FROM messages m LEFT JOIN decisions d ON d.s=m.s AND d.id=m.id
+           WHERE m.s=? AND m.thread=? AND substr(m.text,1,6)='KARAR:'
+           AND coalesce(d.state,'open')='open') AS n""", (s, thread, s, thread))["n"]
+
+
+def thread_done(tx: Tx, cfg: Config, s, thread, reason: str, marker: str, now: Ms) -> bool:
+    """İçeriksiz kapanış: yalnız konu kodu, neden ve açık madde sayısı. Olay başına bir kez."""
+    _check(reason in REASONS, "internal")
+    code = f"{reason}:{marker}"
+    if tx.one("""SELECT 1 FROM audit WHERE s=? AND item_id=? AND action='thread_done'
+                 AND code=?""", (s, thread, code)):
+        return False
+    tx.execute("""INSERT INTO audit(s,item_id,uid,action,time,code)
+                  VALUES(?,?,NULL,'thread_done',?,?)""", (s, thread, now, code))
+    _event(tx, s, "limit", thread, now, cfg)
+    root = tx.one("SELECT n FROM items WHERE s=? AND id=?", (s, thread))
+    if root and cfg.raw["telegram"]["acik"]:
+        tx.execute("""INSERT OR IGNORE INTO notices(key,kind,item_n,state,tries,retry_at,
+                      reason,open_count) VALUES(?,'thread_done',?,'pending',0,?,?,?)""",
+                   (f"thread_done:{thread}:{code}", root["n"], now, reason,
+                    open_count(tx, s, thread)))
+    return True
+
+
+def _skip_thread(tx, s, thread, reason):
+    tx.execute("""UPDATE auto_jobs SET state='skipped',reason=?
+               WHERE s=? AND state='pending' AND kind='auto' AND trigger_id IN
+               (SELECT id FROM items WHERE s=? AND thread=?)""", (reason, s, s, thread))
+
+
+# Tek iş için yerel üst sınır. Bütçe ayarından bağımsızdır.
+MAX_JOB_TOKENS = 10_000_000
+
+
+def tokens(usage) -> int | None:
+    """Claude sonuç JSON'undaki kullanım. Eksik veya bozuksa None, yani ölçüm yok."""
+    if (type(usage) is not dict
+            or not {"input_tokens", "output_tokens"} <= usage.keys() <= set(USAGE_KEYS)
+            or any(type(v) is not int or not 0 <= v <= MAX_JOB_TOKENS for v in usage.values())):
+        return None
+    total = sum(usage.values())
+    return total if 0 < total <= MAX_JOB_TOKENS else None
+
+
+def _halt(tx, cfg, s, job_id, thread, now):
+    """Ölçüm alınamadı: sahip temizleyene kadar tüm otomatik kararlar durur."""
+    if not tx.execute("""INSERT OR IGNORE INTO auto_halts(s,job_id,reason,created)
+                         VALUES(?,?,'olcum',?)""", (s, job_id, now)):
+        return
+    tx.execute("""UPDATE auto_jobs SET state='skipped',reason='olcum'
+                  WHERE s=? AND state='pending' AND kind='auto'""", (s,))
+    if cfg is not None and cfg.raw and thread:
+        thread_done(tx, cfg, s, thread, "olcum", job_id, now)
+
+
+def meter(tx: Tx, cfg: Config, s, row: Obj, usage, now: Ms) -> int | None:
+    """(akış, konu) başına kalıcı yerel token sayacı. Bütçe yalnız otomatik işlerden düşer."""
+    thread = _message(tx, s, row["trigger_id"])["thread"]
+    count = tokens(usage)
+    auto = row["kind"] == "auto"
+    tx.execute("""INSERT OR IGNORE INTO thread_tokens(s,thread,used,owner_used,jobs,warned,updated)
+                  VALUES(?,?,0,0,0,0,?)""", (s, thread, now))
+    before = thread_used(tx, s, thread)
+    tx.execute("""UPDATE thread_tokens SET used=used+?,owner_used=owner_used+?,jobs=jobs+1,
+                  updated=? WHERE s=? AND thread=?""",
+               ((count or 0) if auto else 0, 0 if auto else (count or 0), now, s, thread))
+    if count is None:
+        if auto:
+            _halt(tx, cfg, s, row["job_id"], thread, now)
+        return None
+    limit = cfg.raw["otomatik"].get("konu_token_butcesi", 0)
+    if not auto or not limit:
+        return count
+    after = before + count
+    if after * 5 >= limit * 4 and tx.execute(
+            "UPDATE thread_tokens SET warned=1 WHERE s=? AND thread=? AND warned=0", (s, thread)):
+        _event(tx, s, "limit", thread, now, cfg)
+        root = tx.one("SELECT n FROM items WHERE s=? AND id=?", (s, thread))
+        if root and cfg.raw["telegram"]["acik"]:
+            tx.execute("""INSERT OR IGNORE INTO notices(key,kind,item_n,state,tries,retry_at)
+                          VALUES(?,'thread_budget',?,'pending',0,?)""",
+                       (f"thread_budget:{s}:{thread}", root["n"], now))
+    if before < limit <= after:
+        _skip_thread(tx, s, thread, "konu_token")
+        thread_done(tx, cfg, s, thread, "butce", row["job_id"], now)
+    return count
+
+
+def unhalt(tx: Tx, s, uid: int, now: Ms) -> int:
+    count = tx.execute("""UPDATE auto_halts SET cleared=?,cleared_by=?
+                          WHERE s=? AND cleared IS NULL""", (now, uid, s))
+    if count:
+        tx.execute("""INSERT INTO audit(s,item_id,uid,action,time,code)
+                      VALUES(?,NULL,?,'unhalt',?,'approved')""", (s, uid, now))
+    return count
+
+
+def housekeeping(tx: Tx, cfg: Config, now: Ms) -> None:
+    """Süre dolunca bekleyen otomatik işleri atla ve sınırlı konulara kapanış bildir."""
+    if not cfg.raw or not expired(cfg, now):
+        return
+    row = tx.one("SELECT s FROM streams WHERE state='active'", ())
+    if not row:
+        return
+    s, auto = row["s"], cfg.raw["otomatik"]
+    tx.execute("""UPDATE auto_jobs SET state='skipped',reason='bitis'
+                  WHERE s=? AND state='pending' AND kind='auto'""", (s,))
+    if auto["acik"] and auto.get("kapsam", "hepsi") == "konular":
+        for thread in auto["konular"]:
+            if tx.one("SELECT 1 FROM threads WHERE s=? AND id=?", (s, thread)):
+                thread_done(tx, cfg, s, thread, "sure", auto["bitis"], now)
+
+
 def debit(tx: Tx, id: Id, kind: str, cfg: Config, now: Ms) -> None:
     action = {"msg": "send_msg", "tool.call": "send_call", "file.offer": "send_file",
               "tool.result": "run_call"}.get(kind, kind)
     auto = cfg.raw["otomatik"]
     perms = auto["izinler"]
     _check(auto["acik"] and action in PERMISSIONS and perms[PERMISSIONS[action]], "policy")
+    s = _active(tx)
+    item = tx.one("SELECT thread FROM items WHERE s=? AND id=?", (s, id))
+    gate(tx, cfg, s, item["thread"] if item else None, now)
     if action == "send_file":
         row = tx.one("SELECT kind FROM files WHERE s=? AND id=?", (_active(tx), id))
         _check(row and (row["kind"] == "file" or perms["kod"]), "policy")
@@ -220,22 +382,26 @@ def check_turn(tx, s, thread, cfg):
         raise Fault("policy", "konu_tur_siniri")
 
 
-def _turn(tx, row, automatic, cfg, now):
+def _turn(tx, row, mode, cfg, now):
+    """auto sayacı artırır, sahip onayı sıfırlar. Telegram talimatı sayaca dokunmaz."""
     s, thread = row["s"], row["thread"]
+    if mode == "talimat":
+        return
     tx.execute("""UPDATE items SET auto_turns=CASE WHEN ? THEN auto_turns+1 ELSE 0 END
-                  WHERE s=? AND id=?""", (automatic, s, thread))
+                  WHERE s=? AND id=?""", (mode == "auto", s, thread))
     limit = cfg.raw["otomatik"].get("konu_tur_siniri", 0)
     if not limit or not tx.one("SELECT 1 FROM items WHERE s=? AND id=? AND auto_turns=?",
                                (s, thread, limit)):
+        return
+    _skip_thread(tx, s, thread, "thread_limit")
+    if bounded(cfg, thread):
+        thread_done(tx, cfg, s, thread, "tur", row["id"], now)
         return
     _event(tx, s, "limit", thread, now, cfg)
     if cfg.raw["telegram"]["acik"]:
         tx.execute("""INSERT INTO notices(key,kind,item_n,state,tries,retry_at)
                    VALUES(?,'thread_limit',?,'pending',0,?)""",
                    ("thread_limit:" + row["id"], row["n"], now))
-    tx.execute("""UPDATE auto_jobs SET state='skipped',reason='thread_limit'
-               WHERE s=? AND state='pending' AND kind='auto' AND trigger_id IN
-               (SELECT id FROM items WHERE s=? AND thread=?)""", (s, s, thread))
 
 
 def _approve(tx, id, expected, peer, cfg, automatic, *, owner_uid=None):
@@ -255,6 +421,8 @@ def _approve(tx, id, expected, peer, cfg, automatic, *, owner_uid=None):
         uid, source = owner_uid, "telegram-talimat"
     if automatic:
         _check(action != "run_call" and peer.uid == row["author"], "policy")
+        # Doğrudan --otomatik da koşucu önerisi de aynı kapsamla yeniden denetlenir.
+        gate(tx, cfg, s, row["thread"], now)
         check_turn(tx, s, row["thread"], cfg)
         debit(tx, id, action, cfg, now)
     if action == "run_call":
@@ -264,7 +432,8 @@ def _approve(tx, id, expected, peer, cfg, automatic, *, owner_uid=None):
     else:
         ctx.delivery.enqueue(tx, row["type"], id, intent["data"])
         if action == "send_msg":
-            _turn(tx, row, automatic, cfg, now)
+            mode = "auto" if automatic else "human" if owner_uid is None else "talimat"
+            _turn(tx, row, mode, cfg, now)
         state = "queued"
         if action == "send_call":
             tx.execute("UPDATE calls SET state='queued' WHERE s=? AND id=?", (s, id))
@@ -300,11 +469,11 @@ def telegram_reply(tx, parent, text, peer):
     data = dict(reply_to=parent, text=text)
     validate_data("relay.msg", data)
     ctx.delivery.check_references(tx, "relay.msg", job_id, data)
-    thread = _message(tx, s, parent)["thread"]
+    _check(_message(tx, s, parent), "unknown_ref")
     tx.execute("""INSERT INTO auto_jobs(s,job_id,trigger_id,kind,source,instruction,owner_uid,
                   state,policy_rev,created) VALUES(?,?,?,'talimat','telegram',?,?,'pending',?,?)""",
                (s, job_id, parent, text, owner, cfg.rev, now))
-    tx.execute("UPDATE items SET auto_turns=0 WHERE s=? AND id=?", (s, thread))
+    # Talimat tur sayacını sıfırlamaz, süreyi yenilemez. Devam yalnız `kovan oto devam`.
     _event(tx, s, "job", parent, now, cfg)
     return dict(job_id=job_id, kod=short_code(parent))
 
@@ -318,21 +487,23 @@ def automatic(tx, id, peer, cfg):
     return result
 
 
-def _enabled(cfg):
+def _enabled(cfg, now=None):
     auto = cfg.raw["otomatik"]
-    return auto["acik"] and any(auto["izinler"][k] for k in ("mesaj", "arac_cagir", "dosya"))
+    return (auto["acik"] and not expired(cfg, _now() if now is None else now)
+            and any(auto["izinler"][k] for k in ("mesaj", "arac_cagir", "dosya")))
 
 
 def schedule(tx, body, cfg, now):
     """Yalnız ilk gelen kabulün işleminde çağrılır."""
-    if body["type"] != "msg" or not _enabled(cfg):
+    if body["type"] != "msg" or not _enabled(cfg, now):
         return
     s, id = body["stream"], body["id"]
     try:
         check_turn(tx, s, body["data"]["thread"], cfg)
+        gate(tx, cfg, s, body["data"]["thread"], now)
         state = budget(tx, cfg, now)
     except Fault as exc:
-        if exc.field in ("clock", "konu_tur_siniri"):
+        if exc.field in ("clock", "konu_tur_siniri", *GATES):
             return
         raise
     if state["used"] < state["limit"] and tx.execute("""
@@ -343,9 +514,16 @@ def schedule(tx, body, cfg, now):
         _event(tx, s, "job", id, now, cfg)
 
 
-def expire_jobs(tx, now, restart=False):
+def expire_jobs(tx, now, restart=False, cfg=None):
+    """Süresi dolan veya yeniden başlatmada yarım kalan iş. Otomatik işte ölçüm yoktur."""
+    rows = tx.all("""SELECT s,job_id,trigger_id,kind FROM auto_jobs
+                     WHERE state='running' AND (? OR started<=?)""", (restart, now - 630000))
     tx.execute("""UPDATE auto_jobs SET state='failed',reason='timeout'
                WHERE state='running' AND (? OR started<=?)""", (restart, now - 630000))
+    for row in rows:
+        if row["kind"] == "auto":
+            msg = _message(tx, row["s"], row["trigger_id"])
+            _halt(tx, cfg, row["s"], row["job_id"], msg and msg["thread"], now)
 
 
 def _message(tx, s, id):
@@ -370,18 +548,29 @@ def _history(tx, s, job):
 
 
 def _take(tx, s, peer, cfg, now):
+    housekeeping(tx, cfg, now)
     tx.execute("""UPDATE auto_jobs SET state='skipped',reason='policy'
                WHERE state='pending' AND (s<>? OR policy_rev<>? OR (kind='auto' AND ?))""",
-               (s, cfg.rev, not _enabled(cfg)))
+               (s, cfg.rev, not _enabled(cfg, now)))
     if tx.one("SELECT 1 FROM auto_jobs WHERE state='running'", ()):
         return {}
     pending = """SELECT * FROM auto_jobs WHERE s=? AND state='pending'
                  ORDER BY created,rowid LIMIT 1"""
-    row = tx.one(pending, (s,))
-    if row and row["kind"] == "auto":
+    while True:
+        row = tx.one(pending, (s,))
+        if not row or row["kind"] != "auto":
+            break
+        try:
+            # Kapsam, süre, ölçüm ve konu bütçesi iş başlamadan yeniden denetlenir.
+            gate(tx, cfg, s, _message(tx, s, row["trigger_id"])["thread"], now)
+        except Fault as exc:
+            tx.execute("""UPDATE auto_jobs SET state='skipped',reason=?
+                          WHERE s=? AND job_id=? AND state='pending'""", (exc.field, s, row["job_id"]))
+            continue
         state = budget(tx, cfg, now)
         if state["used"] >= state["limit"]:
             row = tx.one(pending, (s,))
+        break
     if not row:
         return {}
     id, lease = row["trigger_id"], b64(secrets.token_bytes(32))
@@ -415,6 +604,8 @@ def _propose(tx, row, action, cfg, peer, now):
         if kind == "msg":
             _check(action["text"].strip() != row["instruction"].strip(), "policy")
     else:
+        # Öneri anında kapsam yeniden denetlenir. Onay (_approve) aynı kapıdan tekrar geçer.
+        gate(tx, cfg, s, thread, now)
         check_turn(tx, s, thread, cfg)
     id = str(uuid.uuid4())
     if kind == "tool.call":
@@ -446,7 +637,7 @@ def job(tx, op, args, peer, cfg):
     ayar.authorize(peer, op, cfg)
     s, now = _active(tx), _now()
     if op == "job.take":
-        expire_jobs(tx, now)
+        expire_jobs(tx, now, cfg=cfg)
         return _take(tx, s, peer, cfg, now)
     _check(op in ("job.fail", "job.finish"), "schema")
     id = args["trigger_id"]
@@ -461,14 +652,24 @@ def job(tx, op, args, peer, cfg):
     if op == "job.fail":
         _check(args["code"] in FAIL_CODES, "schema")
         state, reason = "failed", args["code"]
+        # Kiralanan otomatik işte eksik ölçüm de durma nedenidir.
+        if row["kind"] == "auto" or "usage" in args:
+            meter(tx, cfg, s, row, args.get("usage"), now)
     else:
-        _check(row["kind"] == "talimat" or _enabled(cfg), "policy")
+        _check(row["reason"] != "policy", "policy")
+        _check(row["kind"] == "talimat" or _enabled(cfg, now), "policy")
         _check(cfg.rev == row["policy_rev"] == args["policy_rev"], "policy")
         validate_action(args["action"])
-        action_id = _propose(tx, row, args["action"], cfg, peer, now)
-        if args["action"]["type"] == "sor":
-            reason = args["action"]["neden"]
-        state = "done"
+        if row["kind"] == "auto" and tokens(args.get("usage")) is None:
+            # Ölçümsüz otomatik sonuç gönderilmez. Durma kaydı aynı işlemde kalıcılaşır.
+            meter(tx, cfg, s, row, None, now)
+            state, reason = "failed", "olcum"
+        else:
+            action_id = _propose(tx, row, args["action"], cfg, peer, now)
+            meter(tx, cfg, s, row, args.get("usage"), now)
+            if args["action"]["type"] == "sor":
+                reason = args["action"]["neden"]
+            state = "done"
     ayar.authorize(peer, op, cfg)
     _check(tx.execute("""UPDATE auto_jobs SET state=?,action_id=?,reason=?
            WHERE s=? AND job_id=? AND state='running'""",

@@ -39,6 +39,22 @@ def format_notice(kind: str, n: int, limit: int | None) -> str:
     raise Fault(SCHEMA)
 
 
+_REASONS = {"tur": "tur sınırı", "butce": "token bütçesi", "sure": "süre doldu",
+            "olcum": "ölçüm yok"}
+
+
+def format_thread_notice(kind: str, code: str, reason: str | None, count: int | None) -> str:
+    """Konu bildirimi. İçerik yok: yalnız kod, sabit neden ve açık madde sayısı."""
+    if type(code) is not str or len(code) != 6 or any(c not in "0123456789abcdef" for c in code):
+        raise Fault(SCHEMA)
+    if kind == "thread_budget" and reason is None and count is None:
+        return f"Kovan · konu bütçesi %80 · {code}"
+    if (kind == "thread_done" and reason in _REASONS and type(count) is int
+            and 0 <= count < 2**63):
+        return f"Kovan · konu kapandı · {code} · {_REASONS[reason]} · açık {count}"
+    raise Fault(SCHEMA)
+
+
 def _content(tx, kind, n):
     if kind == "message":
         row = tx.one("""SELECT t.subject,m.text FROM items i JOIN messages m USING(s,id)
@@ -115,7 +131,7 @@ def _post(root, text, deadline, peer):
 async def _once(ctx):
     now = ctx.clock.wall_ms()
     row = ctx.store.write(lambda tx: tx.one("""
-        SELECT n.key, n.kind, n.item_n, n.tries, d.used, i.id
+        SELECT n.key, n.kind, n.item_n, n.tries, n.reason, n.open_count, d.used, i.id
         FROM notices AS n LEFT JOIN auto_days AS d ON d.day=n.day
         LEFT JOIN items AS i ON i.n=n.item_n
         WHERE n.state='pending' AND n.retry_at<=?
@@ -130,7 +146,13 @@ async def _once(ctx):
             n, limit = row["used"], ctx.cfg.raw["otomatik"]["gunluk_sinir"]
         else:
             n, limit = row["item_n"], None
-        text = format_notice(row["kind"], n, limit)
+        if row["kind"] in ("thread_budget", "thread_done"):
+            if peer:
+                raise Fault(SCHEMA)
+            text = format_thread_notice(row["kind"], short_code(row["id"]), row["reason"],
+                                        row["open_count"])
+        else:
+            text = format_notice(row["kind"], n, limit)
         if row["kind"] in _LABELS:
             text += " · " + short_code(row["id"])
         if ctx.cfg.raw["telegram"].get("icerik") and row["kind"] in _PEER_KINDS.values():

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from . import araclar, ayar, ipc, isci, politika, tasima, telegram, uygulama
+from . import araclar, ayar, dosya, ipc, isci, politika, tasima, telegram, uygulama
 from .cli import read_identity
 from .depo import Store
 from .protokol import decode
@@ -66,7 +66,9 @@ def build(mode: str, root: Path, clock: Clock) -> Context:
 
 def _invalidate(tx, ctx, fault):
     tx.execute("""UPDATE auto_jobs SET state='skipped',reason='policy'
-               WHERE state IN ('pending','running')""", ())
+               WHERE state='pending'""", ())
+    # Kirayı koru. Eski eylem artık geçersiz, kullanım bildirimi hâlâ bekleniyor.
+    tx.execute("UPDATE auto_jobs SET reason='policy' WHERE state='running'", ())
     if ctx.delivery:
         uygulama.event(tx, ctx, "fault" if fault else "policy")
     if fault:
@@ -83,15 +85,18 @@ def _demote(tx, ctx):
             uygulama.event(tx, ctx, "approval", row["id"], not ctx.fault)
 
 
-def _publish(tx, ctx, changed, restarting):
+def _publish(tx, ctx, changed, recovering, *, startup):
     cfg, cat, s = ctx.cfg, ctx.catalog, ctx.delivery.s
     now = ctx.clock.wall_ms()
+    if recovering:
+        # Ayar hatasında işçi iptal edilir, dış koşucunun kirası ise sürer.
+        politika.expire_jobs(tx, now, restart=startup, cfg=cfg)
     if changed:
         _invalidate(tx, ctx, False)
     tx.execute("INSERT OR REPLACE INTO meta VALUES('policy_rev',?)", (cfg.rev,))
     for row in tx.all("""SELECT id,state FROM calls WHERE s=? AND
             ((? AND state='running') OR (state IN ('pending_owner','ready') AND rev<>?))""",
-            (s, restarting, cat.rev)):
+            (s, recovering, cat.rev)):
         status = "interrupted" if row["state"] == "running" else "invalid"
         uygulama.result(tx, ctx, row["id"], status)
     auto = cfg.raw["otomatik"]
@@ -110,7 +115,7 @@ def _publish(tx, ctx, changed, restarting):
 
 def _take_call(tx, ctx):
     now, s = ctx.clock.wall_ms(), ctx.delivery.s
-    politika.expire_jobs(tx, now)
+    politika.expire_jobs(tx, now, cfg=ctx.cfg)
     call = tx.one("""SELECT id AS call_id,rev,name,args FROM calls
                   WHERE s=? AND state='ready' ORDER BY rowid LIMIT 1""", (s,))
     if call:
@@ -136,6 +141,32 @@ async def _worker(ctx):
             outcome = "interrupted"
         ctx.store.write(lambda tx: uygulama.result(tx, ctx, call["call_id"], outcome))
         ctx.wake.set()
+
+
+HOUSEKEEPING_S = 30
+RETENTION_S = 3600
+
+
+async def _housekeeping(ctx):
+    """Süre dolumunda kapanış bildirimi. Saklama temizliği yalnız dosya.saklama_gun > 0 iken."""
+    last = None
+    while not ctx.stop.is_set() and not ctx.fault:
+        rows = []
+        try:
+            with politika.bind(ctx):
+                ctx.store.write(lambda tx: politika.housekeeping(tx, ctx.cfg, ctx.clock.wall_ms()))
+                if last is None or ctx.clock.monotonic() - last >= RETENTION_S:
+                    rows = ctx.store.write(lambda tx: uygulama.retention(tx, ctx))
+                    last = ctx.clock.monotonic()
+            for row in rows:
+                await asyncio.to_thread(dosya.purge_copy, ctx.root, row)
+        except Fault:
+            # Geçici depo hatası hizmeti durdurmaz. Silinemeyen kopyayı recover() tamamlar.
+            pass
+        try:
+            await asyncio.wait_for(ctx.stop.wait(), HOUSEKEEPING_S)
+        except asyncio.TimeoutError:
+            pass
 
 
 class _Services:
@@ -192,14 +223,15 @@ class _Services:
             ctx.fault = Fault(exc.code, exc.field)
             if close:
                 ctx.store.write(lambda tx: _invalidate(tx, ctx, True))
-                await self.cancel("transport", "worker", "telegram")
+                await self.cancel("transport", "worker", "telegram", "housekeeping")
             return
 
         reconnect = (not old.rev or old.raw["dinle"] != state.raw["dinle"]
                      or old.raw["es"]["url"] != state.raw["es"]["url"])
         changed = old.rev != state.rev or (ctx.catalog is not None and ctx.catalog.rev != cat.rev)
-        restarting = first or ctx.fault is not None
-        if ctx.delivery and restarting:
+        startup = ctx.catalog is None
+        recovering = startup or ctx.fault is not None
+        if ctx.delivery and recovering:
             recovery = asyncio.create_task(asyncio.to_thread(ctx.delivery.recover))
             try:
                 await asyncio.shield(recovery)
@@ -211,7 +243,7 @@ class _Services:
             ctx.cfg, ctx.catalog, ctx.fault = state, cat, None
             if ctx.delivery:
                 ctx.delivery.cfg = state
-                _publish(tx, ctx, changed, restarting)
+                _publish(tx, ctx, changed, recovering, startup=startup)
 
         ctx.store.write(publish)
         if reconnect:
@@ -225,6 +257,8 @@ class _Services:
             self.start("worker", _worker)
         if "telegram" not in self.tasks:
             self.start("telegram", telegram.deliver)
+        if "housekeeping" not in self.tasks:
+            self.start("housekeeping", _housekeeping)
 
 
 async def run(ctx: Context) -> None:
@@ -233,7 +267,6 @@ async def run(ctx: Context) -> None:
     with politika.bind(ctx):
         try:
             services.on_hup()
-            ctx.store.write(lambda tx: politika.expire_jobs(tx, ctx.clock.wall_ms(), restart=True))
             watcher = asyncio.create_task(ayar.watch(ctx.root, services))
             stopping = asyncio.create_task(ctx.stop.wait())
             try:
