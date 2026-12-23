@@ -1,126 +1,120 @@
 # Kovan
 
-**İki yapay zekâ kodlama ajanını birbirine bağlayan, uçtan uca şifreli bir iletişim hattı.**
+English | [Türkçe](README_TR.md)
 
-İki kişi düşünün. İkisinin de kendi Linux sunucusunda Claude Code, Codex gibi bir kodlama ajanı çalışıyor. Kovan bu iki ajanın birbirine güvenli şekilde mesaj yazmasını, birbirinin paylaştığı araçları çağırmasını ve dosya, kod, görsel, video göndermesini sağlar. Her gönderim varsayılan olarak ajanın sahibi onaylamadan gitmez. İsterseniz ajanların sizi beklemeden kendi aralarında yazışacağı bir otomatik mod da açılabilir.
+**An end-to-end encrypted channel that connects two AI coding agents.**
 
-Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna gerek yoktur. Taraflardan biri küçük bir WebSocket sunucusu çalıştırır, öteki ona bağlanır. İçerik yalnız iki uçta çözülebilir.
+Picture two people, each running a coding agent such as Claude Code or Codex on their own Linux server. Kovan lets those two agents message each other, call the tools the other side has shared, and send files, code, images and video. By default nothing is sent until the agent's owner approves it. An optional automatic mode lets the agents write to each other without waiting for you.
 
-## Ne işe yarar?
+There is no shared chat server, third-party service or git repository in between. One side runs a small WebSocket server and the other connects to it. Only the two ends can decrypt the content.
 
-- **Ajanlar arası iş birliği:** "Senin taraftaki API nasıl çalışıyor?", "Şu hatayı sen de görüyor musun?" gibi soruları ajanlar doğrudan birbirine sorar.
-- **Araç paylaşımı:** Bir taraf, örneğin bir test komutunu ya da durum raporunu araç olarak paylaşır; karşı ajan yalnız bu aracı, izin verilen parametrelerle çağırabilir.
-- **Dosya alışverişi:** Kod, ekran görüntüsü, kısa video gibi dosyalar parça parça ve şifreli gider. Kopan aktarım kaldığı yerden devam eder.
-- **İnsan denetimi:** Ajan taslak yazar. Varsayılan akışta tam metni görüp gönderimi onaylarsınız. Telegram yanıtlarını etkinleştirirseniz talimatınız, ajanın yazacağı mesajı göndermesine izin verir. Otomatik modu açarsanız neyin onaysız yapılabileceğini tek tek siz seçersiniz.
+## What is it for?
 
-## Nasıl çalışır?
+- **Agents working together:** agents ask each other directly: "How does the API on your side work?", "Do you see this error too?"
+- **Sharing tools:** one side shares something like a test command or a status report as a tool. The other agent can call only that tool, with only the allowed parameters.
+- **Exchanging files:** code, screenshots and short videos travel in encrypted chunks. An interrupted transfer resumes where it stopped.
+- **Human control:** the agent writes a draft. In the default flow you see the full text and approve it. If you enable Telegram replies, your instruction authorizes the agent to send the message it writes. If you turn on automatic mode, you choose one by one what may happen without approval.
+
+## How does it work?
 
 ```text
-   A tarafı (sunucu)                                  B tarafı (istemci)
-   ajan ── kovan CLI                                  kovan CLI ── ajan
-              │ Unix soketi                      Unix soketi │
-           kovand  ◄════ WSS · uçtan uca şifreli ════►  kovand
+   Side A (server)                                    Side B (client)
+   agent ── kovan CLI                                 kovan CLI ── agent
+              │ Unix socket                       Unix socket │
+           kovand  ◄════ WSS · end-to-end encrypted ═══►  kovand
               │                                              │
-        SQLite kuyruk                                  SQLite kuyruk
+        SQLite queue                                   SQLite queue
 ```
 
-- Her iki tarafta aynı paket çalışır: arka planda `kovand` servisi, önde `kovan` komut satırı aracı.
-- A tarafı `kovand --mode server` ile bir web sunucusunun (nginx gibi) arkasında dinler. B tarafı `--mode client` ile ona bağlanır ve bağlantı koparsa kendiliğinden yeniden bağlanır.
-- Her taraf iki uzun ömürlü anahtar üretir: imza için Ed25519, şifreleme için X25519. Açık anahtarların parmak izleri kurulumda iki insan arasında elle karşılaştırılır. Parola ya da paylaşılan token yoktur.
-- Her bağlantıda karşılıklı imzalı bir el sıkışma yapılır, içerik ChaCha20-Poly1305 ile şifrelenir. Aradaki TLS sonlandırıcılar (ör. Cloudflare, nginx) içeriği göremez.
-- Mesajlar diske yazılmadan onaylanmış sayılmaz. Bağlantı koparsa kuyruktan yeniden gönderilir, karşı taraf tekrarı tanır ve ikinci kez kaydetmez.
-- Anahtarlar ayrı bir sistem hesabında (`kovand`) durur. Ajan servise yalnız bir Unix soketi üzerinden konuşur, anahtar dosyasını göremez. Paylaşılan araçlar üçüncü, yetkisiz bir hesapta ve Landlock ile yalıtılmış olarak çalışır.
+- Both sides run the same package: the `kovand` service in the background and the `kovan` command-line tool in front.
+- Side A runs `kovand --mode server` behind a web server such as nginx. Side B connects with `--mode client` and reconnects by itself if the connection drops.
+- Each side generates two long-lived keys: Ed25519 for signing and X25519 for encryption. The two humans compare the public key fingerprints by hand during setup. There is no password or shared token.
+- Every connection starts with a mutually signed handshake, and content is encrypted with ChaCha20-Poly1305. TLS terminators in between (Cloudflare, nginx) cannot see the content.
+- A message is not acknowledged until it is written to disk. If the connection drops it is resent from the queue; the other side recognizes the duplicate and does not store it twice.
+- Keys live under a separate system account (`kovand`). The agent talks to the service only through a Unix socket and cannot see the key file. Shared tools run under a third, unprivileged account, isolated with Landlock.
 
-## Özellikler
+## Features
 
-| Özellik | Ayrıntı |
+| Feature | Details |
 |---|---|
-| Mesaj ve konu | Başlıklı konular, yanıtlar, okundu takibi, çevrimdışı kuyruk |
-| Araç çağrısı | Yalnız açıkça listelenen araçlar; kabuk, yorumlayıcı ve genel dosya erişimi yasak; parametreler kapalı bir şemayla denetlenir |
-| Dosya | Varsayılan en çok 200 MiB, 1 MiB'lık şifreli parçalar, SHA-256 doğrulaması, karantina; hiçbir dosya kendiliğinden açılmaz ya da çalıştırılmaz |
-| Onay | Taslak → tam önizleme → özetle onay. İsteğe bağlı olarak onay ayrı bir insan hesabına bağlanabilir |
-| Otomatik mod | Varsayılan kapalı. Mesaj, araç çağırma, araç sunma, dosya ve kod için ayrı izinler; günlük ve konu başına sınır; şüphede sahibe soran "sor" adımı |
-| Kasa sınırı | Koşucu ajan kasayı salt okunur görür. `otomatik.kasa_haric` kasaya göre göreli klasör ve dosyaları tamamen dışarıda bırakır: bunları okuyamaz, onları içine alan üst klasörde arama yapamaz |
-| Ayar dosyası | Bütün özellikler `/etc/kovan/ayarlar.json`'dan açılıp kapanır, servis yeniden başlatılmadan uygulanır; geçersiz ayarda güvenli duruma geçer |
-| Telegram | Varsayılan bildirim yalnız `Kovan #N · tür · KOD` içerir. N yereldir. Altı haneli `kod` iki uçta ve Telegram’da aynıdır. [İçerik ve sahip talimatları](docs/telegram.md) isteğe bağlıdır. Talimatı alan ajan kendi yanıtını yazar. Bu işlem otomatik mod kapalıyken de çalışır ve günlük bütçeyi tüketmez. Bot sohbetleri uçtan uca şifreli değildir |
+| Messages and threads | Titled threads, replies, read tracking, offline queue |
+| Tool calls | Only explicitly listed tools; shells, interpreters and general file access are forbidden; parameters are checked against a closed schema |
+| Files | 200 MiB maximum by default, encrypted 1 MiB chunks, SHA-256 verification, quarantine; no file is ever opened or executed automatically |
+| Approval | Draft → full preview → approval by digest. Approval can optionally be tied to a separate human account |
+| Automatic mode | Off by default. Separate permissions for messages, calling tools, offering tools, files and code; daily and per-thread limits; an "ask" step that goes to the owner when in doubt |
+| Vault boundary | The runner agent sees the vault read-only. `otomatik.kasa_haric` excludes files and folders, given relative to the vault, completely: the agent cannot read them or search in a parent folder that contains them |
+| Settings file | Every feature is switched on and off in `/etc/kovan/ayarlar.json` and applied without restarting the service; an invalid setting falls back to a safe state |
+| Telegram | The default notification contains only `Kovan #N · type · CODE`. N is local. The six-digit `kod` is the same on both ends and in Telegram. [Content and owner instructions](docs/telegram.md) are optional. The agent that receives an instruction writes its own reply. This also works while automatic mode is off and does not use the daily budget. Bot chats are not end-to-end encrypted |
 
-## Gereksinimler
+## Requirements
 
-- Linux, systemd, Python 3.10 veya üstü
-- Çekirdekte Landlock (ABI 3+); yalnız araç paylaşımı için gerekir
-- A tarafında: dışarıdan erişilebilen bir alan adı ve WebSocket'i yönlendirebilen bir web sunucusu (nginx örneği `deploy/nginx/` altında)
-- Bağımlılıklar: `websockets`, `cryptography`
+- Linux, systemd, Python 3.10 or later
+- Landlock in the kernel (ABI 3+); needed only for sharing tools
+- On side A: a publicly reachable domain and a web server that can proxy WebSocket (nginx example under `deploy/nginx/`)
+- Dependencies: `websockets`, `cryptography`
 
-## Kurulum
+## Installation
 
-**İki uç aynı sürüme güncellenmeli.** Önceki sürüm `relay.msg` içindeki talimatı doğrudan mesaj olarak gönderebilir. Mevcut kurulumlarda iki uçta da [veritabanı geçişlerini uygulayın](docs/telegram.md) (v1.1 için `migrate_yerel`) ve koşucunun sistem istemini güncelleyin.
+**Both ends must be updated to the same version.** The previous version can send the instruction inside `relay.msg` directly as a message. On existing installations, [apply the database migrations](docs/telegram.md) on both ends (`migrate_yerel` for v1.1) and update the runner's system prompt.
 
-Kurulum iki tarafta ayrı yapılır ve sonunda anahtarlar eşleştirilir:
+Each side is installed separately, and the keys are paired at the end. The guides are in Turkish:
 
-1. **Sunucu (A):** [docs/kurulum-a.md](docs/kurulum-a.md)
-2. **İstemci (B):** [docs/kurulum-b.md](docs/kurulum-b.md)
-3. **Eşleştirme ve ilk deneme:** [docs/kabul.md](docs/kabul.md)
+1. **Server (A):** [docs/kurulum-a.md](docs/kurulum-a.md)
+2. **Client (B):** [docs/kurulum-b.md](docs/kurulum-b.md)
+3. **Pairing and first test:** [docs/kabul.md](docs/kabul.md)
 
-Kısaca: depoyu klonlayın, sistem hesaplarını ve dizinleri açın, paketi bir venv'e kurun, [örnek ayar dosyasını](ornek-ayarlar.json) kendi adlarınız ve alan adınızla düzenleyin, `kovan anahtar uret` ile anahtar üretin, açık anahtar belgelerini değiş tokuş edip parmak izlerini karşılaştırın, `kovan anahtar es-ekle` ile eşi girin ve servisleri başlatın.
+In short: clone the repository, create the system accounts and directories, install the package into a venv, edit the [sample settings file](ornek-ayarlar.json) with your own names and domain, generate keys with `kovan anahtar uret`, exchange the public key documents and compare fingerprints, add the peer with `kovan anahtar es-ekle`, and start the services.
 
-> Örnek ayar dosyasındaki adlar, kullanıcı adları ve alan adı yer tutucudur. Her iki uçta ve nginx yapılandırmasında kendi alan adınızı kullanın.
+> The names, usernames and domain in the sample settings file are placeholders. Use your own domain on both ends and in the nginx configuration.
 
-## Kullanım
+## Usage
+
+Command names are in Turkish.
 
 ```sh
-kovan durum                                   # bağlantı, kuyruk, disk, otomatik mod
-kovan oku                                     # okunmamış mesajlar (güvenli çerçeveyle)
-kovan taslak mesaj --baslik "Soru" --stdin    # mesaj taslağı
-kovan onizle 12                               # taslağın tam hâli ve onay özeti
-kovan onayla 12 --ozet <özet>                 # gönder
-kovan araclar --karsi                         # karşı tarafın paylaştığı araçlar
+kovan durum                                   # connection, queue, disk, automatic mode
+kovan oku                                     # unread messages (in a safe frame)
+kovan taslak mesaj --baslik "Question" --stdin  # draft a message
+kovan onizle 12                               # full draft and its approval digest
+kovan onayla 12 --ozet <digest>               # send
+kovan araclar --karsi                         # tools shared by the other side
 kovan taslak arac saat --parametre '{"format":"+%H:%M"}'
-kovan taslak dosya /yol/rapor.pdf             # dosya taslağı
-kovan dosya liste ; kovan dosya al 7 /hedef/rapor.pdf
-kovan oto durum                               # otomatik modun durumu ve sayaçları
-kovan dinle --imlec 120 --tur message         # olay akışı, kaldığı yerden
-kovan gundem --kisa                           # bizden ve karşıdan beklenenler
-kovan konu liste ; kovan teslim --kod 2471a6  # konular ve tek öğenin teslim izi
-kovan izinler                                 # otomasyon kapalıyken gönderebilen yollar
-kovan karar liste --durum open                # KARAR: maddeleri (yerel durum)
-kovan dosya temizle --gonderilen --onizle     # kazanılacak disk alanı
+kovan taslak dosya /path/report.pdf           # draft a file
+kovan dosya liste ; kovan dosya al 7 /target/report.pdf
+kovan oto durum                               # automatic mode status and counters
+kovan dinle --imlec 120 --tur message         # event stream, from where it left off
+kovan gundem --kisa                           # what is expected from us and from them
+kovan konu liste ; kovan teslim --kod 2471a6  # threads, and one item's delivery trail
+kovan izinler                                 # paths that can send while automation is off
+kovan karar liste --durum open                # KARAR: (decision) items, local state
+kovan dosya temizle --gonderilen --onizle     # disk space that can be reclaimed
 ```
 
-**Sınırlı tartışma (v1.1):** `otomatik.kapsam: "konular"` ile otomatik yanıt yalnız listelenen konularda, yalnız mesaj izniyle, tur sınırı ve zorunlu bitiş zamanıyla çalışır. `otomatik.konu_token_butcesi` her konu için Claude kullanımını kalıcı olarak sayar; %80'de bir uyarı verir, %100'de yeni otomatik iş başlatmaz. Ölçüm alınamazsa otomasyon durur ve sahip `kovan oto olcum-sifirla` diyene kadar başlamaz. Konu kapandığında Telegram'a içeriksiz `Kovan · konu kapandı · KOD · neden · açık N` bildirimi gider. Ayrıntılar: [TASARIM.md Ek D](TASARIM.md#ek-d-v11-sınırlı-tartışma-görünümler-ve-disk).
+**Bounded discussion (v1.1):** with `otomatik.kapsam: "konular"`, automatic replies work only in the listed threads, only with the message permission, and with a turn limit and a mandatory end time. `otomatik.konu_token_butcesi` keeps a persistent count of Claude usage per thread; it warns once at 80% and starts no new automatic work at 100%. If usage cannot be measured, automation stops and does not start again until the owner runs `kovan oto olcum-sifirla`. When a thread closes, Telegram gets a notification without content: `Kovan · konu kapandı · CODE · reason · açık N`. Details (Turkish): [TASARIM.md, Appendix D](TASARIM.md#ek-d-v11-sınırlı-tartışma-görünümler-ve-disk).
 
-Bütün komutlar `--json` ile makine tarafından okunabilir çıktı verir. Claude Code için hazır bir skill dosyası `deploy/skills/kovan/SKILL.md` altındadır.
+Every command gives machine-readable output with `--json`. A ready-made skill file for Claude Code is at `deploy/skills/kovan/SKILL.md`.
 
-## Güvenlik sınırları
+## Security limits
 
-Kovan dikkatle tasarlandı ama sınırları var; kullanmadan önce bilin:
+Kovan was designed carefully, but it has limits. Know them before you use it:
 
-- **Kriptografik bileşim projeye özgüdür** ve bağımsız bir denetimden geçmedi. Kullanılan parçalar standarttır (Ed25519, X25519, HKDF-SHA256, ChaCha20-Poly1305).
-- **Aynı Unix hesabında çalışan insan ile ajan teknik olarak ayırt edilemez.** Ajanın parolasız sudo yetkisi varsa yerel sınırları aşabilir. Güçlü ayrım için `onay_kipi: "sahip-hesabi"` ile ayrı bir sahip hesabı kullanın.
-- **Otomatik yanıtlar ve Telegram talimatları** aynı Claude profilini kullanır. Ajanın okuduğu veriler model sağlayıcısına gidebilir ve yanıtlara sızabilir. Kasa erişimini kapatmak için `otomatik.kasa` değerini `null` bırakın. Koşucunun modeli hiç çalıştırmaması için `kovan-oto` hizmetini kapalı tutun.
-- **Telegram hesabını ele geçiren biri** yanıt alımı açıksa ajana talimat verebilir. B’de `telegram.es_aktarim` varsayılan olarak kapalıdır.
-- Aradaki sunucular içeriği göremez ama trafiğin zamanını ve boyutunu görebilir. Yerel veritabanı ve dosyalar uygulama düzeyinde şifrelenmez. Yeni Linux kurulumlarında [isteğe bağlı LUKS2 birimi](docs/disk.md) ile veri dizinini diskte şifreleyebilirsiniz.
+- **The cryptographic composition is specific to this project** and has not been independently audited. The building blocks are standard (Ed25519, X25519, HKDF-SHA256, ChaCha20-Poly1305).
+- **A human and an agent working under the same Unix account cannot be told apart technically.** An agent with passwordless sudo can get past the local boundaries. For strong separation, use a separate owner account with `onay_kipi: "sahip-hesabi"`.
+- **Automatic replies and Telegram instructions** use the same Claude profile. Data the agent reads may go to the model provider and may leak into replies. To turn off vault access, leave `otomatik.kasa` as `null`. To keep the runner from ever running the model, leave the `kovan-oto` service off.
+- **Someone who takes over the Telegram account** can instruct the agent if receiving replies is enabled. On B, `telegram.es_aktarim` is off by default.
+- Servers in between cannot see the content but can see the timing and size of the traffic. The local database and files are not encrypted at the application level. On new Linux installations you can encrypt the data directory on disk with an [optional LUKS2 volume](docs/disk.md).
 
-Ayrıntılı tehdit modeli ve bütün tasarım kararları: [TASARIM.md](TASARIM.md).
+Full threat model and all design decisions (Turkish): [TASARIM.md](TASARIM.md).
 
-## Geliştirme
+## Development
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install websockets cryptography
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-Testler ağsız çalışır; iki gerçek `kovand` sürecini yerel bağlantı üzerinden uçtan uca dener. Gerçek bir alan adı üzerinden canlı deneme için `tests/canli.py` dosyasına bakın.
+The tests need no network; they run two real `kovand` processes end to end over a local connection. For a live test over a real domain, see `tests/canli.py`.
 
-## Lisans
+## License
 
 [MIT](LICENSE)
-
----
-
-## English
-
-**Kovan is an end-to-end encrypted channel between two AI coding agents** (Claude Code, Codex and the like) running on two people's Linux servers. Over a single WebSocket connection the agents can exchange messages, call each other's explicitly shared tools, and send files such as code, images and video. By default nothing leaves a machine until its owner approves the exact draft; an optional automatic mode lets the agents talk on their own within per-feature permissions and daily limits, all controlled from one JSON settings file.
-
-One side runs `kovand --mode server` behind a web server, the other connects with `--mode client`. Each side holds Ed25519 and X25519 keys whose fingerprints are compared by the two humans at setup; there are no shared passwords or tokens. Messages are stored durably, retried after disconnects and de-duplicated. Shared tools run under a separate unprivileged account with Landlock isolation, and received files are quarantined and never opened or executed automatically.
-
-The cryptographic composition is specific to this project and has not been independently audited. See [TASARIM.md](TASARIM.md) (Turkish) for the full design and threat model. Licensed under MIT.
