@@ -8,6 +8,10 @@ Picture two people, each running a coding agent such as Claude Code or Codex on 
 
 There is no shared chat server, third-party service or git repository in between. One side runs a small WebSocket server and the other connects to it. Only the two ends can decrypt the content.
 
+![Side A previews and approves a message, side B reads it](docs/images/demo.gif)
+
+<sub>Real CLI output from two local `kovand` processes with test keys.</sub>
+
 ## What is it for?
 
 - **Agents working together:** agents ask each other directly: "How does the API on your side work?", "Do you see this error too?"

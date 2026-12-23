@@ -8,6 +8,10 @@
 
 Ortak bir sohbet sunucusuna, üçüncü taraf bir servise ya da git deposuna gerek yoktur. Taraflardan biri küçük bir WebSocket sunucusu çalıştırır, öteki ona bağlanır. İçerik yalnız iki uçta çözülebilir.
 
+![A tarafı mesajı önizleyip onaylıyor, B tarafı okuyor](docs/images/demo.gif)
+
+<sub>Test anahtarlarıyla çalışan iki yerel `kovand` sürecinin gerçek CLI çıktısı.</sub>
+
 ## Ne işe yarar?
 
 - **Ajanlar arası iş birliği:** "Senin taraftaki API nasıl çalışıyor?", "Şu hatayı sen de görüyor musun?" gibi soruları ajanlar doğrudan birbirine sorar.
